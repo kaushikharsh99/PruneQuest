@@ -17,7 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from prunequest.orchestrator.strategy import PruningStrategy
-from prunequest.orchestrator.presets import OptimizationPreset
+from prunequest.orchestrator.presets import OptimizationPreset, get_preset_config
 from prunequest.orchestrator.config_builder import AutoConfigBuilder
 from prunequest.orchestrator.preflight import PreflightChecker
 from prunequest.flap.export.validator import CheckpointValidator
@@ -102,73 +102,94 @@ class UnifiedOptimizer:
         target_column: Optional[str] = None,
         metric: Optional[str] = None,
         calibration_dataset: Optional[str] = None,
+        resume_run_id: Optional[str] = None,
     ) -> OptimizationResult:
         console = console or Console()
         start_time = time.time()
 
-        # Step 1: Preflight Planning
-        resolved_run_dir = output or AutoConfigBuilder.generate_run_dir(model)
-        run_id = os.path.basename(resolved_run_dir)
+        if resume_run_id is not None and (not output or not resume or dry_run):
+            raise ValueError("Resuming an identified run requires an output directory and resume mode.")
 
-        plan = PreflightChecker.plan(
-            model_id=model,
-            benchmark=benchmark,
-            retain=retain,
-            preset=preset,
-            strategy=strategy,
-            device=device,
-            output_dir=resolved_run_dir,
-            dataset=dataset,
-            input_column=input_column,
-            target_column=target_column,
-            metric=metric,
-            calibration_dataset=calibration_dataset,
-        )
+        saved_config = resume_run_id is not None and config is not None
+        run_metadata = {}
+        plan = None
+        if saved_config:
+            cfg, resolved_strat = AutoConfigBuilder.load_resolved_config(config)
+            run_dir = output
+            cfg.output_dir = run_dir
+            preset_cfg = get_preset_config(preset)
+            model = cfg.model.model_id
+            resolved_dev = cfg.model.device
+            if resolved_strat == PruningStrategy.BLOCK:
+                retain = cfg.pruning.retain
+            else:
+                retain = cfg.pruning.retention
+            # The saved config already includes the effective iteration limit.
+            max_iterations = None
+        else:
+            # Step 1: Preflight Planning
+            resolved_run_dir = output or AutoConfigBuilder.generate_run_dir(model)
+            run_id = resume_run_id or os.path.basename(resolved_run_dir)
 
-        if dry_run:
-            if not json_output:
-                PreflightChecker.render_plan(plan, console=console)
-            res = OptimizationResult(
-                status="dry_run_completed",
-                run_id=run_id,
-                best_checkpoint=None,
-                original_params=int(plan.weights_gb * 1e9 / 2),
-                final_params=int(plan.weights_gb * 1e9 / 2),
-                params_pruned=0,
-                compression_ratio=1.0,
-                baseline_accuracy=0.0,
-                final_accuracy=0.0,
-                accuracy_retention=1.0,
-                strategy_used=plan.strategy.value,
-                iterations_completed=0,
-                run_dir=plan.output_dir,
-                reload_verified=False,
-                elapsed_time_sec=time.time() - start_time,
+            plan = PreflightChecker.plan(
+                model_id=model,
+                benchmark=benchmark,
+                retain=retain,
+                preset=preset,
+                strategy=strategy,
+                device=device,
+                output_dir=resolved_run_dir,
+                dataset=dataset,
+                input_column=input_column,
+                target_column=target_column,
+                metric=metric,
+                calibration_dataset=calibration_dataset,
             )
-            if json_output:
-                print(json.dumps(res.to_dict(), indent=2))
-            return res
 
-        # Step 2: Auto-Config Building
-        cfg, resolved_strat, preset_cfg, resolved_dev, run_dir = AutoConfigBuilder.build(
-            model_id=model,
-            benchmark=benchmark,
-            retain=retain,
-            preset=preset,
-            strategy=strategy,
-            device=device,
-            output_dir=output,
-            config_path=config,
-            batch_size=batch_size,
-            max_iterations=max_iterations,
-            dataset=dataset,
-            input_column=input_column,
-            target_column=target_column,
-            metric=metric,
-            calibration_dataset=calibration_dataset,
-        )
+            if dry_run:
+                if not json_output:
+                    PreflightChecker.render_plan(plan, console=console)
+                res = OptimizationResult(
+                    status="dry_run_completed",
+                    run_id=run_id,
+                    best_checkpoint=None,
+                    original_params=int(plan.weights_gb * 1e9 / 2),
+                    final_params=int(plan.weights_gb * 1e9 / 2),
+                    params_pruned=0,
+                    compression_ratio=1.0,
+                    baseline_accuracy=0.0,
+                    final_accuracy=0.0,
+                    accuracy_retention=1.0,
+                    strategy_used=plan.strategy.value,
+                    iterations_completed=0,
+                    run_dir=plan.output_dir,
+                    reload_verified=False,
+                    elapsed_time_sec=time.time() - start_time,
+                )
+                if json_output:
+                    print(json.dumps(res.to_dict(), indent=2))
+                return res
 
-        run_id = os.path.basename(run_dir)
+            # Step 2: Auto-Config Building
+            cfg, resolved_strat, preset_cfg, resolved_dev, run_dir = AutoConfigBuilder.build(
+                model_id=model,
+                benchmark=benchmark,
+                retain=retain,
+                preset=preset,
+                strategy=strategy,
+                device=device,
+                output_dir=output,
+                config_path=config,
+                batch_size=batch_size,
+                max_iterations=max_iterations,
+                dataset=dataset,
+                input_column=input_column,
+                target_column=target_column,
+                metric=metric,
+                calibration_dataset=calibration_dataset,
+            )
+
+        run_id = resume_run_id or os.path.basename(run_dir)
         os.makedirs(run_dir, exist_ok=True)
 
         # File locking to prevent concurrent modifications on the same directory
@@ -176,7 +197,15 @@ class UnifiedOptimizer:
         run_lock.acquire()
 
         # Initialize Event Bus & Event Logger
-        event_bus = EventBus(run_id)
+        initial_sequence = 0
+        if resume_run_id is not None:
+            run_metadata = RunManager.get_run(run_dir).metadata
+            if saved_config and benchmark == "unknown":
+                benchmark = cfg.benchmark.name if resolved_strat == PruningStrategy.BLOCK else cfg.evaluation.benchmark
+            initial_sequence = max(
+                (event.sequence for event in RunManager.get_run_logs(run_dir)), default=0
+            )
+        event_bus = EventBus(run_id, initial_sequence=initial_sequence)
         events_jsonl_path = os.path.join(run_dir, "events.jsonl")
         event_logger = EventLogger(events_jsonl_path)
         event_bus.subscribe(event_logger.handle_event)
@@ -205,7 +234,7 @@ class UnifiedOptimizer:
 
         # Emit initial lifecycle events
         event_bus.emit(
-            EventCategory.RUN_STARTED,
+            EventCategory.RUN_RESUMED if resume_run_id is not None else EventCategory.RUN_STARTED,
             EventPhase.PREFLIGHT,
             {
                 "model_id": model,
@@ -218,7 +247,7 @@ class UnifiedOptimizer:
             },
         )
 
-        if dataset:
+        if dataset and plan is not None:
             event_bus.emit(
                 EventCategory.DATASET_INSPECTION_STARTED,
                 EventPhase.PREFLIGHT,
@@ -252,8 +281,8 @@ class UnifiedOptimizer:
         event_bus.emit(EventCategory.PREFLIGHT_COMPLETED, EventPhase.PREFLIGHT)
 
         # Save resolved configuration
-        resolved_cfg_file = os.path.join(run_dir, "resolved_config.yaml")
-        if hasattr(cfg, "to_yaml"):
+        resolved_cfg_file = config if saved_config else os.path.join(run_dir, "resolved_config.yaml")
+        if not saved_config and hasattr(cfg, "to_yaml"):
             cfg.to_yaml(resolved_cfg_file)
 
         raw_res: Dict[str, Any] = {}
@@ -323,18 +352,22 @@ class UnifiedOptimizer:
                 controller = SearchController(cfg)
                 event_bus.emit(EventCategory.MODEL_LOADED, EventPhase.MODEL_LOADING)
                 event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
-                if controller.baseline_accuracy is None:
+                baseline = controller.tracker.get_baseline() if resume_run_id is not None else None
+                if baseline is None and controller.baseline_accuracy is None:
                     controller.run_baseline()
                 event_bus.emit(
                     EventCategory.BASELINE_COMPLETED,
                     EventPhase.BASELINE,
                     {
-                        "accuracy": controller.baseline_accuracy or 0.0,
-                        "total_params": controller.baseline_params or 0,
+                        "accuracy": baseline["accuracy"] if baseline else controller.baseline_accuracy or 0.0,
+                        "total_params": baseline["params_after"] if baseline else controller.baseline_params or 0,
                     },
                 )
                 event_bus.emit(EventCategory.PROFILING_COMPLETED, EventPhase.PROFILING)
-                raw_res = controller.run(progress_callback=progress_callback)
+                if baseline is not None:
+                    raw_res = controller.resume(progress_callback=progress_callback)
+                else:
+                    raw_res = controller.run(progress_callback=progress_callback)
 
                 best_ckpt_source = raw_res.get("best_checkpoint")
                 orig_params = raw_res.get("original_params", controller.baseline_params or 0)
@@ -361,6 +394,10 @@ class UnifiedOptimizer:
             final_params = orig_params
             base_acc = 0.0
             final_acc = 0.0
+        except Exception:
+            event_logger.close()
+            run_lock.release()
+            raise
         finally:
             if dashboard:
                 dashboard.stop()
@@ -434,13 +471,17 @@ class UnifiedOptimizer:
             "stopping_reason": raw_res.get("stopping_reason"),
         }
 
-        if dataset:
+        if "dataset" in run_metadata:
+            results_data["dataset"] = run_metadata["dataset"]
+        elif dataset and plan is not None:
             results_data["dataset"] = {
                 "source": dataset,
                 "format": plan.dataset_format,
                 "task_type": plan.dataset_task_type,
                 "scorer": plan.dataset_scorer,
             }
+        elif dataset:
+            results_data["dataset"] = {"source": dataset}
 
         results_json_path = os.path.join(run_dir, "results.json")
         with open(results_json_path, "w", encoding="utf-8") as f:
@@ -456,13 +497,13 @@ class UnifiedOptimizer:
             "benchmark": benchmark,
             "preset": preset_cfg.name,
             "retention_target": retain,
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "timestamp": run_metadata.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "device": resolved_dev,
             "checkpoint_directory": canonical_best,
             "resolved_config_path": resolved_cfg_file,
             "results": results_data,
         }
-        if dataset:
+        if "dataset" in results_data:
             manifest_data["dataset"] = results_data["dataset"]
         manifest_json_path = os.path.join(run_dir, "manifest.json")
         with open(manifest_json_path, "w", encoding="utf-8") as f:
@@ -529,8 +570,11 @@ class UnifiedOptimizer:
             table.add_row("Run ID", run_id)
             table.add_row("Model", model)
             if dataset:
-                table.add_row("Evaluation Dataset", f"{dataset} ({plan.dataset_format})")
-                table.add_row("Task & Scorer", f"{plan.dataset_task_type} | {plan.dataset_scorer}")
+                if plan is not None:
+                    table.add_row("Evaluation Dataset", f"{dataset} ({plan.dataset_format})")
+                    table.add_row("Task & Scorer", f"{plan.dataset_task_type} | {plan.dataset_scorer}")
+                else:
+                    table.add_row("Evaluation Dataset", dataset)
             else:
                 table.add_row("Benchmark", benchmark.upper())
             table.add_row("Strategy Used", resolved_strat.value.upper())

@@ -18,6 +18,12 @@ def _job_run_dir(job: StudioJob) -> Path:
     return Path(job.request_params["output_dir"]).resolve()
 
 
+def _job_is_resumable(job: StudioJob, run_dir: Path) -> bool:
+    return job.status == "interrupted" and (
+        bool(job.request_params.get("model_id")) or (run_dir / "resolved_config.yaml").is_file()
+    )
+
+
 def _job_details(job: StudioJob, run_dir: Path) -> RunDetails:
     params = job.request_params
     result = job.result or {}
@@ -116,6 +122,7 @@ def list_runs(
                 run_dir=details.run_dir,
             )
         summary.status = job.status
+        summary.resumable = _job_is_resumable(job, run_dir)
         by_dir[run_dir] = summary
 
     runs = RunManager.select_runs(
@@ -160,7 +167,12 @@ def get_run(run_id: str):
     data = details.to_dict()
     if job:
         with job._lock:
-            data.update(status=job.status, progress=dict(job.progress), error=job.error)
+            data.update(
+                status=job.status,
+                resumable=_job_is_resumable(job, run_dir),
+                progress=dict(job.progress),
+                error=job.error,
+            )
     return data
 
 
@@ -198,24 +210,48 @@ def resume_run(run_id: str):
     """Safely resumes an interrupted run from its last valid checkpoint."""
     mgr = JobManager()
     try:
-        run_dir, _ = _resolve_run(mgr, run_id)
-        if run_dir is None:
-            raise FileNotFoundError(f"Could not locate run directory for: '{run_id}'")
-        details = RunManager.get_run(str(run_dir))
-        cfg_path = run_dir / "resolved_config.yaml"
+        run_dir, previous_job = _resolve_run(mgr, run_id)
+        if run_dir is None or (previous_job is None and not run_dir.is_dir()):
+            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+        details = RunManager.get_run(str(run_dir)) if run_dir.is_dir() else None
+        status = previous_job.status if previous_job else details.status
+        if status != "interrupted":
+            raise HTTPException(status_code=409, detail=f"Only interrupted runs can be resumed (status: {status}).")
 
-        params = {
-            "model_id": details.model_id,
-            "benchmark": details.benchmark,
-            "retain": details.retention_target_pct / 100.0,
-            "preset": details.preset,
-            "strategy": details.strategy,
-            "device": details.device,
-            "output_dir": str(run_dir),
-            "config": str(cfg_path) if cfg_path.exists() else None,
-            "resume": True,
-        }
-        job = mgr.start_job(params)
+        cfg_path = run_dir / "resolved_config.yaml"
+        params = dict(previous_job.request_params) if previous_job else {}
+        if not cfg_path.is_file() and not params.get("model_id"):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot resume this run without resolved_config.yaml or its saved Studio request.",
+            )
+
+        metadata = details.metadata if details else {}
+        if details and not params:
+            params = {
+                "model_id": details.model_id,
+                "benchmark": details.benchmark,
+                "retain": details.retention_target_pct / 100.0,
+                "preset": details.preset,
+                "strategy": details.strategy,
+                "device": details.device,
+            }
+            dataset = metadata.get("dataset")
+            if isinstance(dataset, dict) and dataset.get("source"):
+                params["dataset"] = dataset["source"]
+
+        for key in ("strategy", "device", "preset"):
+            if metadata.get(key):
+                params[key] = metadata[key]
+        if metadata.get("retention_target") is not None:
+            params["retain"] = metadata["retention_target"]
+
+        summary = RunManager._parse_run_summary(str(run_dir))
+        canonical_id = previous_job.run_id if previous_job else details.run_id
+        if summary:
+            canonical_id = summary.run_id
+        params.update(output_dir=str(run_dir), config=str(cfg_path) if cfg_path.is_file() else None)
+        job = mgr.start_job(params, resume_run_id=canonical_id)
         return {
             "job_id": job.job_id,
             "run_id": job.run_id,
@@ -224,6 +260,8 @@ def resume_run(run_id: str):
         }
     except JobConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

@@ -500,7 +500,7 @@ class SearchController:
         except Exception:
             pass
 
-    def resume(self) -> Dict[str, Any]:
+    def resume(self, progress_callback: Optional[Any] = None) -> Dict[str, Any]:
         """
         Resume search from last accepted state, strictly preserving original baseline accuracy
         and parameter counts across all benchmarks.
@@ -514,10 +514,13 @@ class SearchController:
         self.accepted_checkpoints = self.tracker.get_all_accepted()
 
         latest = self.tracker.get_latest_accepted()
-        if not latest or not latest.get("checkpoint_path"):
-            return self.run()
+        if not latest or latest["status"] == "baseline":
+            self.adapter.load()
+            return self.run(progress_callback=progress_callback)
 
-        ckpt_path = latest["checkpoint_path"]
+        ckpt_path = latest.get("checkpoint_path")
+        if not ckpt_path:
+            raise BenchmarkError(f"Cannot resume from '{self.run_dir}': accepted checkpoint has no path.")
         if not os.path.exists(ckpt_path):
             alt_path = os.path.join(self.run_dir, "checkpoints", os.path.basename(ckpt_path))
             if os.path.exists(alt_path):
@@ -530,12 +533,11 @@ class SearchController:
         if not ok:
             raise BenchmarkError(f"Cannot resume run: checkpoint '{ckpt_path}' failed integrity validation: {msg}")
 
-        # Update model_id to point to verified accepted checkpoint
-        self.config.model.model_id = ckpt_path
+        # Load the checkpoint while retaining the original model in the run configuration.
         self.adapter = ModelRegistry.get_adapter(
-            model_id_or_path=self.config.model.model_id,
+            model_id_or_path=ckpt_path,
             device=self.config.model.device,
             torch_dtype=self.config.model.torch_dtype,
         )
         self.adapter.load()
-        return self.run()
+        return self.run(progress_callback=progress_callback)

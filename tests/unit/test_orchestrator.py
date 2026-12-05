@@ -281,3 +281,98 @@ def test_unified_optimizer_mocked_execution():
             with open(report_file) as f:
                 report_content = f.read()
             assert "PruneQuest Optimization Report" in report_content
+
+
+@pytest.mark.parametrize(
+    ("config_type", "optimizer_path", "optimizer_method", "strategy"),
+    [
+        (JointSweepConfig, "prunequest.sweep.optimizer.JointIncrementalOptimizer", "optimize", "joint"),
+        (FLAPConfig, "prunequest.flap.core.optimizer.FLAPOptimizer", "optimize", "flap"),
+        (PruneQuestConfig, "prunequest.core.controller.SearchController", "resume", "block"),
+    ],
+)
+def test_resume_uses_saved_configuration_and_original_run_id(
+    tmp_path, config_type, optimizer_path, optimizer_method, strategy
+):
+    from prunequest.events.models import EventCategory, EventPhase, OptimizationEvent
+
+    run_dir = tmp_path / "custom-output"
+    run_dir.mkdir()
+    spec = run_dir / "resolved_spec.yaml"
+    spec.write_text("name: original-benchmark\n")
+    cfg = config_type(output_dir=str(run_dir), reports_dir=str(run_dir / "reports"))
+    cfg.model.model_id = "original/model"
+    cfg.model.device = "cpu"
+    if strategy == "block":
+        cfg.benchmark.name = str(spec)
+        cfg.pruning.retain = 0.97321
+        cfg.pruning.max_iterations = 12
+    else:
+        cfg.evaluation.benchmark = str(spec)
+        cfg.evaluation.batch_size = 4
+        cfg.calibration.dataset_name = "original-calibration"
+        cfg.pruning.retention = 0.97321
+        if strategy == "joint":
+            cfg.pruning.max_iterations = 12
+    config_path = run_dir / "resolved_config.yaml"
+    cfg.to_yaml(str(config_path))
+    original_config = config_path.read_bytes()
+
+    manifest = run_dir / "manifest.json"
+    manifest.write_text(json.dumps({
+        "run_id": "original-run",
+        "status": "interrupted",
+        "timestamp": "2025-01-01T00:00:00Z",
+        "dataset": {"source": "original.jsonl", "format": "jsonl"},
+    }))
+    log_path = run_dir / "events.jsonl"
+    last_event = OptimizationEvent.create(
+        "original-run", 7, EventCategory.RUN_INTERRUPTED, EventPhase.INTERRUPTED,
+    )
+    log_path.write_text(last_event.to_json() + "\n")
+
+    with (
+        patch(optimizer_path) as optimizer,
+        patch.object(PreflightChecker, "plan") as preflight,
+        patch("prunequest.reporting.UnifiedReportGenerator.generate_all_reports", return_value={}),
+    ):
+        instance = optimizer.return_value
+        instance.baseline_params = 1000
+        instance.baseline_accuracy = 0.8
+        instance.tracker.get_baseline.return_value = {"accuracy": 0.8, "params_after": 1000}
+        getattr(instance, optimizer_method).return_value = {"status": "completed"}
+        result = UnifiedOptimizer.optimize(
+            model="wrong/model",
+            device="cuda:0",
+            retain=0.5,
+            max_iterations=99,
+            dataset="original.jsonl",
+            output=str(run_dir),
+            config=str(config_path),
+            resume_run_id="original-run",
+            no_progress=True,
+        )
+
+    preflight.assert_not_called()
+    assert optimizer.call_args.args[0].model_dump() == cfg.model_dump()
+    if strategy == "joint":
+        instance.optimize.assert_called_once_with(max_iterations=None, resume=True)
+    elif strategy == "flap":
+        instance.optimize.assert_called_once_with(resume=True)
+    else:
+        instance.resume.assert_called_once_with(progress_callback=None)
+        instance.run.assert_not_called()
+    assert config_path.read_bytes() == original_config
+    assert spec.read_text() == "name: original-benchmark\n"
+    assert result.run_id == "original-run"
+    assert result.strategy_used == strategy
+    saved = json.loads(manifest.read_text())
+    assert saved["run_id"] == "original-run"
+    assert saved["model_id"] == "original/model"
+    assert saved["retention_target"] == 0.97321
+    assert saved["timestamp"] == "2025-01-01T00:00:00Z"
+    assert saved["dataset"] == {"source": "original.jsonl", "format": "jsonl"}
+    events = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert events[1]["event_type"] == "run_resumed"
+    assert [event["sequence"] for event in events] == list(range(7, 7 + len(events)))
+    assert {event["run_id"] for event in events} == {"original-run"}

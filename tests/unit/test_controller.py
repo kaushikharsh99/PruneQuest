@@ -4,6 +4,8 @@ Unit tests for SearchController: baseline restoration, reload failure rejection,
 
 import tempfile
 from unittest.mock import MagicMock, patch
+
+import pytest
 from transformers.models.qwen2.configuration_qwen2 import Qwen2Config
 from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
@@ -157,3 +159,53 @@ def test_controller_rejects_on_retention_failure():
         assert "Rejected layer" in rejected.iloc[0]["operation_description"]
         # Model should have rolled back to 4 layers
         assert len(controller.adapter.get_layers()) == 4
+
+
+
+@pytest.mark.parametrize("accepted_checkpoint", [False, True])
+def test_resume_preserves_model_and_forwards_progress(tmp_path, accepted_checkpoint):
+    config = PruneQuestConfig(output_dir=str(tmp_path))
+    config.model.model_id = "example/remote-model"
+    tracker = ExperimentTracker(str(tmp_path))
+    tracker.log_iteration({
+        "iteration_id": "baseline",
+        "params_after": 1000,
+        "accuracy": 0.91,
+        "status": "baseline",
+        "checkpoint_path": config.model.model_id,
+    })
+    checkpoint_path = tmp_path / "checkpoint"
+    if accepted_checkpoint:
+        checkpoint_path.mkdir()
+        tracker.log_iteration({
+            "iteration_id": "iter_1_layer_2",
+            "params_after": 850,
+            "accuracy": 0.9,
+            "status": "accepted",
+            "checkpoint_path": str(checkpoint_path),
+        })
+
+    base_adapter = MagicMock()
+    saved_adapter = MagicMock()
+    controller = SearchController(config=config, tracker=tracker, adapter=base_adapter)
+    progress_callback = MagicMock()
+    with (
+        patch.object(controller, "run") as run,
+        patch("prunequest.core.controller.ModelRegistry.get_adapter", return_value=saved_adapter) as get_adapter,
+        patch("prunequest.core.controller.SubprocessValidator.validate_checkpoint", return_value=(True, "ok")) as validate,
+    ):
+        assert controller.resume(progress_callback=progress_callback) is run.return_value
+
+    run.assert_called_once_with(progress_callback=progress_callback)
+    assert controller.baseline_accuracy == 0.91
+    assert controller.baseline_params == 1000
+    assert config.model.model_id == "example/remote-model"
+    if accepted_checkpoint:
+        validate.assert_called_once_with(str(checkpoint_path), device="cpu")
+        assert get_adapter.call_args.kwargs["model_id_or_path"] == str(checkpoint_path)
+        saved_adapter.load.assert_called_once()
+        base_adapter.load.assert_not_called()
+    else:
+        validate.assert_not_called()
+        get_adapter.assert_not_called()
+        base_adapter.load.assert_called_once()

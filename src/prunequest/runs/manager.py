@@ -206,7 +206,7 @@ class RunManager:
                 pass
 
         # Parse with fallback
-        run_id = manifest_data.get("run_id") or os.path.basename(run_dir)
+        run_id = manifest_data.get("run_id") or results_data.get("run_id") or os.path.basename(run_dir)
         schema_version = manifest_data.get("schema_version", 1)
         model_id = manifest_data.get("model_id") or results_data.get("model_id") or "unknown"
         strategy = (
@@ -362,7 +362,7 @@ class RunManager:
         if not data and not res:
             return None
 
-        run_id = data.get("run_id") or os.path.basename(dir_path)
+        run_id = data.get("run_id") or res.get("run_id") or os.path.basename(dir_path)
         model_id = data.get("model_id") or res.get("model_id") or "unknown"
         strategy = data.get("strategy") or res.get("strategy") or "auto"
         benchmark = data.get("benchmark") or res.get("benchmark") or "unknown"

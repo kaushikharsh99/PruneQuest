@@ -7,6 +7,8 @@ into robust, validated internal configuration objects.
 import os
 from datetime import datetime
 from typing import Optional, Any
+
+import yaml
 from prunequest.orchestrator.presets import get_preset_config, OptimizationPreset, PresetConfig
 from prunequest.orchestrator.strategy import StrategyResolver, PruningStrategy
 from prunequest.orchestrator.hardware import HardwareInspector
@@ -38,6 +40,21 @@ class AutoConfigBuilder:
         clean_model = model_id.split("/")[-1].replace(".", "_").replace("-", "_").lower()
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"runs/{clean_model}_{timestamp}"
+
+    @staticmethod
+    def load_resolved_config(path: str) -> tuple[Any, PruningStrategy]:
+        """Load the saved strategy configuration without applying launch defaults."""
+        with open(path, encoding="utf-8") as stream:
+            data = yaml.safe_load(stream)
+        if not isinstance(data, dict) or not {"model", "pruning"}.issubset(data):
+            raise ValueError(f"'{path}' is not a resolved optimization configuration.")
+        if "benchmark" in data:
+            return PruneQuestConfig.model_validate(data), PruningStrategy.BLOCK
+        if "evaluation" in data and isinstance(data["pruning"], dict):
+            if "max_iterations" in data["pruning"]:
+                return JointSweepConfig.model_validate(data), PruningStrategy.JOINT
+            return FLAPConfig.model_validate(data), PruningStrategy.FLAP
+        raise ValueError(f"'{path}' does not identify a saved pruning strategy.")
 
     @classmethod
     def build(

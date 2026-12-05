@@ -14,10 +14,10 @@ class EventBus:
     Central event dispatcher for a single optimization run.
     """
 
-    def __init__(self, run_id: str):
+    def __init__(self, run_id: str, initial_sequence: int = 0):
         self.run_id = run_id
         self._listeners: List[Callable[[OptimizationEvent], None]] = []
-        self._seq = 0
+        self._seq = initial_sequence
         self._lock = threading.Lock()
         self._interrupted = False
 

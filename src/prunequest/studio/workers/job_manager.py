@@ -21,6 +21,7 @@ from prunequest.events.models import OptimizationEvent, EventCategory, EventPhas
 from prunequest.orchestrator.optimizer import UnifiedOptimizer
 from prunequest.orchestrator.presets import OptimizationPreset
 from prunequest.orchestrator.strategy import PruningStrategy
+from prunequest.runs import RunManager
 
 
 logger = logging.getLogger(__name__)
@@ -222,7 +223,7 @@ class JobManager:
             self._active_job = None
             self._jobs.clear()
 
-    def start_job(self, params: Dict[str, Any]) -> StudioJob:
+    def start_job(self, params: Dict[str, Any], *, resume_run_id: Optional[str] = None) -> StudioJob:
         with self._state_lock:
             # Check single GPU concurrency
             if self._active_job and self._active_job.status in ACTIVE_STATUSES:
@@ -232,10 +233,27 @@ class JobManager:
                 )
 
             job_id = f"job_{uuid.uuid4().hex[:8]}"
-            model_id = params.get("model_id", "model")
-            clean_model = model_id.split("/")[-1].lower().replace("-", "_").replace(".", "_")
-            timestamp = time.strftime("%Y%m%d_%H%M%S")
-            run_id = f"{clean_model}_{timestamp}"
+            events = []
+            if resume_run_id is None:
+                model_id = params.get("model_id", "model")
+                clean_model = model_id.split("/")[-1].lower().replace("-", "_").replace(".", "_")
+                timestamp = time.strftime("%Y%m%d_%H%M%S")
+                run_id = f"{clean_model}_{timestamp}"
+            else:
+                run_id = resume_run_id
+                run_dir = Path(params["output_dir"]).resolve()
+                newest = max(
+                    (job for job in self._jobs.values() if Path(job.request_params["output_dir"]).resolve() == run_dir),
+                    key=lambda job: job.created_at,
+                    default=None,
+                )
+                if newest and newest.status != "interrupted":
+                    raise JobConflictError(f"Only interrupted runs can be resumed (status: {newest.status}).")
+                try:
+                    events = RunManager.get_run_logs(str(run_dir))
+                except FileNotFoundError:
+                    pass  # The previous Studio job may have stopped before it made the run directory.
+                params = {**params, "resume": True}
 
             output_dir = params.get("output_dir") or os.path.join(self.runs_root, run_id)
             params = {**params, "output_dir": os.path.abspath(output_dir)}
@@ -245,6 +263,7 @@ class JobManager:
                 run_id=run_id,
                 status="pending",
                 request_params=params,
+                events=events,
             )
             self._save_job(job)
             self._jobs[job_id] = job
@@ -289,6 +308,13 @@ class JobManager:
                 self._save_job_update(job)
 
         try:
+            resume_options = {}
+            if params.get("resume"):
+                resume_options = {
+                    "config": params.get("config"),
+                    "resume": True,
+                    "resume_run_id": job.run_id,
+                }
             res = UnifiedOptimizer.optimize(
                 model=params.get("model_id"),
                 benchmark=params.get("benchmark", "gsm8k"),
@@ -307,6 +333,7 @@ class JobManager:
                 no_progress=True,
                 on_progress=_on_event,
                 cancel_check=job.is_cancelled,
+                **resume_options,
             )
             result = res.to_dict()
             with job._lock:

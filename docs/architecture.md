@@ -44,3 +44,5 @@ Concrete behavior varies by selected workflow. Consult the relevant implementati
 Run state, events, checkpoints, and generated reports are handled by separate modules. Use `src/prunequest/runs/` and `src/prunequest/core/tracking.py` as the source of truth for current persistence behavior; this document avoids promising a fixed schema beyond what those implementations guarantee.
 
 Studio stores job records in `runs/.studio-jobs/` by default. Keep that directory with the run artifacts to preserve Studio job history across restarts. When loading job history after a restart, Studio keeps recorded terminal statuses and marks previously pending, running, or cancelling jobs as interrupted. It replays events from the run's existing event log when available. Restart recovery leaves checkpoint resume as a separate action.
+
+Resuming an interrupted Studio run creates a new job attempt under the original run ID and output directory. Studio uses the saved resolved configuration, including any custom benchmark spec. If the run stopped before writing that configuration, Studio uses its recorded launch settings.
