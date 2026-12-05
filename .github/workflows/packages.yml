@@ -48,8 +48,10 @@ jobs:
           test_dir=$(mktemp -d)
           python -m venv "$test_dir/venv"
           test_python="$test_dir/venv/bin/python"
-          "$test_python" -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          "$test_python" -m pip install "$wheel[studio]" httpx pytest
+          "$test_python" -m pip install --upgrade pip
+          "$test_python" -m pip download --no-deps --index-url https://download.pytorch.org/whl/cpu \
+            --dest "$test_dir" torch
+          "$test_python" -m pip install "$test_dir"/torch-*.whl "${wheel}[studio]" httpx pytest
 
           cd "$test_dir"
           "$test_dir/venv/bin/prunequest" --help

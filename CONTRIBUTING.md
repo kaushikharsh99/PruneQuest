@@ -56,7 +56,7 @@ To reproduce the package build and installed-wheel check locally, run the follow
   python -m venv "$package_check/venv"
   wheel="$(find "$package_check/dist" -name '*.whl' -print -quit)"
   test_python="$package_check/venv/bin/python"
-  "$test_python" -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+  "$test_python" -m pip install --upgrade pip
   "$test_python" -m pip install "${wheel}[studio]" httpx
   cd "$package_check"
   "$test_python" -I "$repo/scripts/verify_studio_wheel.py" \
