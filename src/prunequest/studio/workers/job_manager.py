@@ -7,7 +7,11 @@ safe cancellation, event replay for SSE, and job status tracking.
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
+import logging
 import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import threading
 import time
 from typing import Dict, Any, List, Optional
@@ -17,6 +21,11 @@ from prunequest.events.models import OptimizationEvent, EventCategory, EventPhas
 from prunequest.orchestrator.optimizer import UnifiedOptimizer
 from prunequest.orchestrator.presets import OptimizationPreset
 from prunequest.orchestrator.strategy import PruningStrategy
+
+
+logger = logging.getLogger(__name__)
+ACTIVE_STATUSES = ("pending", "running", "cancelling")
+TERMINAL_STATUSES = ("completed", "failed", "interrupted")
 
 
 class JobConflictError(Exception):
@@ -37,23 +46,27 @@ class StudioJob:
     progress: Dict[str, Any] = field(default_factory=dict)
     result: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
+    recovered: bool = field(default=False, init=False)
 
     def __post_init__(self):
         self._cancel_event = threading.Event()
         self._listeners: List[asyncio.Queue] = []
         self._lock = threading.Lock()
 
-    def cancel(self):
-        self._cancel_event.set()
+    def cancel(self) -> bool:
         with self._lock:
-            if self.status in ("pending", "running"):
-                self.status = "cancelling"
+            if self.status not in ACTIVE_STATUSES:
+                return False
+            self._cancel_event.set()
+            self.status = "cancelling"
+            return True
 
     def is_cancelled(self) -> bool:
         return self._cancel_event.is_set()
 
-    def add_event(self, event: OptimizationEvent):
+    def add_event(self, event: OptimizationEvent) -> bool:
         with self._lock:
+            previous_progress = self.progress.copy()
             self.events.append(event)
             # Update fast progress snapshot
             if event.event_type in (EventCategory.VALIDATION_COMPLETED, EventCategory.CANDIDATE_SCREENING_COMPLETED):
@@ -70,12 +83,15 @@ class StudioJob:
             elif event.event_type == EventCategory.ROLLBACK_COMPLETED:
                 self.progress["last_decision"] = "rollback"
 
+            progress_changed = self.progress != previous_progress
+
         # Dispatch to async listeners if any
         for q in list(self._listeners):
             try:
                 q.put_nowait(event)
             except Exception:
                 pass
+        return progress_changed
 
     def add_listener(self, queue: asyncio.Queue):
         with self._lock:
@@ -103,17 +119,84 @@ class JobManager:
             return cls._instance
 
     def __init__(self, runs_root: str = "runs"):
-        if self._initialized:
-            return
-        self.runs_root = runs_root
-        self._active_job: Optional[StudioJob] = None
-        self._jobs: Dict[str, StudioJob] = {}
-        self._state_lock = threading.Lock()
-        self._initialized = True
+        with self._class_lock:
+            if self._initialized:
+                return
+            self.runs_root = os.path.abspath(runs_root)
+            self._jobs_dir = Path(self.runs_root) / ".studio-jobs"
+            self._active_job: Optional[StudioJob] = None
+            self._jobs: Dict[str, StudioJob] = {}
+            self._state_lock = threading.Lock()
+            self._restore_jobs()
+            self._initialized = True
+
+    def _restore_jobs(self):
+        for path in self._jobs_dir.glob("job_*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                job = StudioJob(**data)
+                if (
+                    path.stem != job.job_id
+                    or job.status not in ACTIVE_STATUSES + TERMINAL_STATUSES
+                    or not isinstance(job.run_id, str)
+                    or not isinstance(job.request_params, dict)
+                    or not isinstance(job.request_params.get("output_dir"), str)
+                    or not os.path.isabs(job.request_params["output_dir"])
+                    or not isinstance(job.progress, dict)
+                    or (job.result is not None and not isinstance(job.result, dict))
+                    or not isinstance(job.created_at, str)
+                ):
+                    raise ValueError("Invalid Studio job record")
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("Skipping Studio job record %s: %s", path, exc)
+                continue
+
+            job.recovered = True
+            if job.status in ACTIVE_STATUSES:
+                job.status = "interrupted"
+                job.finished_at = datetime.now(timezone.utc).isoformat()
+                job.error = "Studio restarted before the job finished."
+                self._save_job_update(job)
+            self._jobs[job.job_id] = job
+
+    def _save_job(self, job: StudioJob):
+        self._jobs_dir.mkdir(parents=True, exist_ok=True)
+        with job._lock:
+            record = {
+                "job_id": job.job_id,
+                "run_id": job.run_id,
+                "status": job.status,
+                "request_params": job.request_params,
+                "created_at": job.created_at,
+                "started_at": job.started_at,
+                "finished_at": job.finished_at,
+                "progress": job.progress,
+                "result": job.result,
+                "error": job.error,
+            }
+            temp_path = None
+            try:
+                with NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self._jobs_dir, delete=False,
+                ) as temp:
+                    temp_path = Path(temp.name)
+                    json.dump(record, temp)
+                    temp.flush()
+                    os.fsync(temp.fileno())
+                temp_path.replace(self._jobs_dir / f"{job.job_id}.json")
+            finally:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
+
+    def _save_job_update(self, job: StudioJob):
+        try:
+            self._save_job(job)
+        except (OSError, ValueError, TypeError):
+            logger.exception("Could not save Studio job %s", job.job_id)
 
     def get_active_job(self) -> Optional[StudioJob]:
         with self._state_lock:
-            if self._active_job and self._active_job.status in ("pending", "running", "cancelling"):
+            if self._active_job and self._active_job.status in ACTIVE_STATUSES:
                 return self._active_job
             return None
 
@@ -121,10 +204,11 @@ class JobManager:
         with self._state_lock:
             if job_id_or_run_id in self._jobs:
                 return self._jobs[job_id_or_run_id]
-            for job in self._jobs.values():
-                if job.run_id == job_id_or_run_id:
-                    return job
-            return None
+            return max(
+                (job for job in self._jobs.values() if job.run_id == job_id_or_run_id),
+                key=lambda job: job.created_at,
+                default=None,
+            )
 
     def list_jobs(self) -> List[StudioJob]:
         with self._state_lock:
@@ -141,7 +225,7 @@ class JobManager:
     def start_job(self, params: Dict[str, Any]) -> StudioJob:
         with self._state_lock:
             # Check single GPU concurrency
-            if self._active_job and self._active_job.status in ("pending", "running", "cancelling"):
+            if self._active_job and self._active_job.status in ACTIVE_STATUSES:
                 raise JobConflictError(
                     f"An optimization job ('{self._active_job.job_id}') is already active on the device. "
                     "Studio enforces single-GPU exclusivity to prevent out-of-memory crashes."
@@ -154,7 +238,7 @@ class JobManager:
             run_id = f"{clean_model}_{timestamp}"
 
             output_dir = params.get("output_dir") or os.path.join(self.runs_root, run_id)
-            params["output_dir"] = output_dir
+            params = {**params, "output_dir": os.path.abspath(output_dir)}
 
             job = StudioJob(
                 job_id=job_id,
@@ -162,6 +246,7 @@ class JobManager:
                 status="pending",
                 request_params=params,
             )
+            self._save_job(job)
             self._jobs[job_id] = job
             self._active_job = job
 
@@ -172,24 +257,36 @@ class JobManager:
                 daemon=True,
                 name=f"StudioWorker-{job_id}",
             )
-            thread.start()
+            try:
+                thread.start()
+            except RuntimeError as exc:
+                job.status = "failed"
+                job.finished_at = datetime.now(timezone.utc).isoformat()
+                job.error = str(exc)
+                self._save_job_update(job)
+                self._active_job = None
+                raise
             return job
 
     def cancel_job(self, job_id_or_run_id: str) -> bool:
         job = self.get_job(job_id_or_run_id)
-        if not job:
+        if not job or not job.cancel():
             return False
-        job.cancel()
+        self._save_job_update(job)
         return True
 
     def _execute_job(self, job: StudioJob):
-        job.started_at = datetime.now(timezone.utc).isoformat()
-        job.status = "running"
+        with job._lock:
+            job.started_at = datetime.now(timezone.utc).isoformat()
+            if job.status == "pending":
+                job.status = "running"
+        self._save_job_update(job)
         params = job.request_params
 
         # Progress callback to stream events into the StudioJob
         def _on_event(event: OptimizationEvent):
-            job.add_event(event)
+            if job.add_event(event):
+                self._save_job_update(job)
 
         try:
             res = UnifiedOptimizer.optimize(
@@ -211,20 +308,22 @@ class JobManager:
                 on_progress=_on_event,
                 cancel_check=job.is_cancelled,
             )
-            job.finished_at = datetime.now(timezone.utc).isoformat()
-            job.result = res.to_dict()
-
-            if job.is_cancelled() or res.status == "interrupted":
-                job.status = "interrupted"
-            elif res.status == "failed":
-                job.status = "failed"
-            else:
-                job.status = "completed"
+            result = res.to_dict()
+            with job._lock:
+                job.finished_at = datetime.now(timezone.utc).isoformat()
+                job.result = result
+                if job.is_cancelled() or res.status == "interrupted":
+                    job.status = "interrupted"
+                elif res.status == "failed":
+                    job.status = "failed"
+                else:
+                    job.status = "completed"
 
         except Exception as e:
-            job.finished_at = datetime.now(timezone.utc).isoformat()
-            job.error = str(e)
-            job.status = "interrupted" if job.is_cancelled() else "failed"
+            with job._lock:
+                job.finished_at = datetime.now(timezone.utc).isoformat()
+                job.error = str(e)
+                job.status = "interrupted" if job.is_cancelled() else "failed"
             # Emit run failure event
             fail_event = OptimizationEvent.create(
                 run_id=job.run_id,
@@ -235,6 +334,7 @@ class JobManager:
             )
             job.add_event(fail_event)
         finally:
+            self._save_job_update(job)
             with self._state_lock:
-                if self._active_job == job:
+                if self._active_job is job:
                     self._active_job = None

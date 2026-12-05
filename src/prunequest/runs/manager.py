@@ -147,15 +147,24 @@ class RunManager:
             if not summary:
                 continue
 
-            # Filtering
-            if status and summary.status.lower() != status.lower():
-                continue
-            if model and model.lower() not in summary.model_id.lower():
-                continue
-
             runs.append(summary)
 
-        # Sorting
+        return cls.select_runs(runs, limit=limit, status=status, model=model, sort=sort)
+
+    @staticmethod
+    def select_runs(
+        runs: List[RunSummary],
+        limit: Optional[int] = None,
+        status: Optional[str] = None,
+        model: Optional[str] = None,
+        sort: str = "newest",
+    ) -> List[RunSummary]:
+        """Filter and sort an existing collection of run summaries."""
+        runs = [
+            run for run in runs
+            if (not status or run.status.lower() == status.lower())
+            and (not model or model.lower() in run.model_id.lower())
+        ]
         if sort == "newest":
             runs.sort(key=lambda r: r.created_at, reverse=True)
         elif sort == "oldest":

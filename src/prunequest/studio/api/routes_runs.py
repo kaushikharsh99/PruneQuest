@@ -4,14 +4,78 @@ Runs management and real-time SSE streaming API routes for PruneQuest Studio.
 
 import asyncio
 import json
-import os
+from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from prunequest.runs import RunManager
-from prunequest.studio.workers import JobManager, JobConflictError
+from prunequest.runs import RunDetails, RunManager, RunSummary
+from prunequest.studio.workers import JobManager, JobConflictError, StudioJob
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
+
+
+def _job_run_dir(job: StudioJob) -> Path:
+    return Path(job.request_params["output_dir"]).resolve()
+
+
+def _job_details(job: StudioJob, run_dir: Path) -> RunDetails:
+    params = job.request_params
+    result = job.result or {}
+    original = result.get("original_params", 0)
+    pruned = result.get("params_pruned", 0)
+    return RunDetails(
+        run_id=job.run_id,
+        schema_version=1,
+        model_id=params.get("model_id", "unknown"),
+        strategy=result.get("strategy_used", params.get("strategy", "auto")),
+        benchmark=params.get("benchmark", "gsm8k"),
+        preset=params.get("preset", "balanced"),
+        device=params.get("device", "auto"),
+        status=job.status,
+        resumable=False,
+        retention_target_pct=float(params.get("retain", 0.99)) * 100,
+        original_parameters=original,
+        final_parameters=result.get("final_params", original),
+        parameters_pruned=pruned,
+        compression_pct=round(pruned / original * 100, 2) if original else 0.0,
+        baseline_accuracy=result.get("baseline_accuracy", 0.0),
+        final_accuracy=result.get("final_accuracy", 0.0),
+        accuracy_retention_pct=result.get("accuracy_retention", 0.0) * 100,
+        best_checkpoint=result.get("best_checkpoint"),
+        reload_verified=result.get("reload_verified", False),
+        elapsed_time_sec=result.get("elapsed_time_sec", 0.0),
+        created_at=job.created_at,
+        run_dir=str(run_dir),
+        reports_dir=str(run_dir / "reports"),
+    )
+
+
+def _resolve_run(mgr: JobManager, run_id: str) -> tuple[Optional[Path], Optional[StudioJob]]:
+    direct_job = mgr.get_job(run_id)
+    if direct_job and direct_job.job_id == run_id:
+        return _job_run_dir(direct_job), direct_job
+
+    # A Studio job ID and the optimizer's artifact ID can differ.
+    for job in sorted(mgr.list_jobs(), key=lambda item: item.created_at, reverse=True):
+        run_dir = _job_run_dir(job)
+        if job is direct_job:
+            return run_dir, job
+        summary = RunManager._parse_run_summary(str(run_dir))
+        if summary and run_id in (summary.run_id, run_dir.name):
+            return run_dir, job
+
+    # Only resolve request IDs through the run catalog or a direct child
+    # of the configured root. Known jobs may have a custom output path.
+    root = Path(mgr.runs_root).resolve()
+    if run_id and run_id not in (".", "..", ".studio-jobs") and "/" not in run_id and "\\" not in run_id:
+        candidate = (root / run_id).resolve()
+        if candidate.parent == root and candidate.is_dir():
+            return candidate, None
+    for summary in RunManager.list_runs(runs_root=str(root)):
+        candidate = Path(summary.run_dir).resolve()
+        if summary.run_id == run_id and candidate.parent == root:
+            return candidate, None
+    return None, None
 
 
 @router.get("")
@@ -22,15 +86,57 @@ def list_runs(
     limit: Optional[int] = None,
 ):
     """Lists previous and active runs with filtering and sorting."""
-    runs = RunManager.list_runs(status=status, model=model, sort=sort, limit=limit)
+    mgr = JobManager()
+    root = Path(mgr.runs_root).resolve()
+    by_dir = {}
+    for summary in RunManager.list_runs(runs_root=str(root), sort=""):
+        run_dir = Path(summary.run_dir).resolve()
+        if run_dir.parent == root:
+            by_dir[run_dir] = summary
+
+    jobs_by_dir = {
+        _job_run_dir(job): job
+        for job in sorted(mgr.list_jobs(), key=lambda item: item.created_at)
+    }
+    for run_dir, job in jobs_by_dir.items():
+        summary = by_dir.get(run_dir) or RunManager._parse_run_summary(str(run_dir))
+        if summary is None:
+            details = _job_details(job, run_dir)
+            summary = RunSummary(
+                run_id=details.run_id,
+                model_id=details.model_id,
+                strategy=details.strategy,
+                benchmark=details.benchmark,
+                status=details.status,
+                compression_pct=details.compression_pct,
+                accuracy_retention_pct=details.accuracy_retention_pct,
+                best_checkpoint=details.best_checkpoint,
+                created_at=details.created_at,
+                resumable=details.resumable,
+                run_dir=details.run_dir,
+            )
+        summary.status = job.status
+        by_dir[run_dir] = summary
+
+    runs = RunManager.select_runs(
+        list(by_dir.values()), status=status, model=model, sort=sort, limit=limit
+    )
     return [r.to_dict() for r in runs]
 
 
 @router.get("/compare")
 def compare_runs(run_a: str = Query(...), run_b: str = Query(...)):
     """Compares metrics, compression, and retention between two runs."""
+    mgr = JobManager()
     try:
-        comp = RunManager.compare_runs(run_a, run_b)
+        path_a, job_a = _resolve_run(mgr, run_a)
+        path_b, job_b = _resolve_run(mgr, run_b)
+        if path_a is None or path_b is None:
+            raise FileNotFoundError("Could not locate both run directories.")
+        comp = RunManager.compare_runs(str(path_a), str(path_b))
+        for run, job in ((comp.run_a, job_a), (comp.run_b, job_b)):
+            if job:
+                run.status = job.status
         return comp.to_dict()
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -40,41 +146,35 @@ def compare_runs(run_a: str = Query(...), run_b: str = Query(...)):
 def get_run(run_id: str):
     """Returns detailed metrics, manifest metadata, and execution history for a run."""
     mgr = JobManager()
-    active_job = mgr.get_job(run_id)
+    run_dir, job = _resolve_run(mgr, run_id)
+    if run_dir is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
 
-    try:
-        details = RunManager.get_run(run_id)
-        data = details.to_dict()
-        if active_job and active_job.status in ("running", "pending", "cancelling"):
-            data["status"] = active_job.status
-            data["progress"] = active_job.progress
-        return data
-    except Exception as e:
-        if active_job:
-            return {
-                "run_id": active_job.run_id,
-                "status": active_job.status,
-                "model_id": active_job.request_params.get("model_id"),
-                "benchmark": active_job.request_params.get("benchmark"),
-                "preset": active_job.request_params.get("preset"),
-                "device": active_job.request_params.get("device"),
-                "progress": active_job.progress,
-                "created_at": active_job.created_at,
-                "error": active_job.error,
-            }
-        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found: {e}")
+    if job and not RunManager._parse_run_summary(str(run_dir)):
+        details = _job_details(job, run_dir)
+    else:
+        try:
+            details = RunManager.get_run(str(run_dir))
+        except (OSError, TypeError, ValueError) as e:
+            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found: {e}")
+    data = details.to_dict()
+    if job:
+        with job._lock:
+            data.update(status=job.status, progress=dict(job.progress), error=job.error)
+    return data
 
 
 @router.get("/{run_id}/report")
 def get_run_report(run_id: str):
     """Retrieves generated Markdown summary report if present."""
     try:
-        run_dir = RunManager.resolve_run_dir(run_id)
-        summary_path = os.path.join(run_dir, "reports", "summary.md")
-        if not os.path.exists(summary_path):
+        run_dir, _ = _resolve_run(JobManager(), run_id)
+        if run_dir is None:
+            raise FileNotFoundError(f"Could not locate run directory for: '{run_id}'")
+        summary_path = run_dir / "reports" / "summary.md"
+        if not summary_path.is_file():
             raise HTTPException(status_code=404, detail="Summary report not found for this run.")
-        with open(summary_path, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = summary_path.read_text(encoding="utf-8")
         return {"run_id": run_id, "summary_markdown": content}
     except HTTPException:
         raise
@@ -86,7 +186,8 @@ def get_run_report(run_id: str):
 def cancel_run(run_id: str):
     """Requests safe cancellation of an active optimization run."""
     mgr = JobManager()
-    success = mgr.cancel_job(run_id)
+    _, job = _resolve_run(mgr, run_id)
+    success = job is not None and mgr.cancel_job(job.job_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"No active job found for '{run_id}'.")
     return {"status": "cancelling", "run_id": run_id, "message": "Cancellation requested."}
@@ -97,9 +198,11 @@ def resume_run(run_id: str):
     """Safely resumes an interrupted run from its last valid checkpoint."""
     mgr = JobManager()
     try:
-        run_dir = RunManager.resolve_run_dir(run_id)
-        details = RunManager.get_run(run_dir)
-        cfg_path = os.path.join(run_dir, "resolved_config.yaml")
+        run_dir, _ = _resolve_run(mgr, run_id)
+        if run_dir is None:
+            raise FileNotFoundError(f"Could not locate run directory for: '{run_id}'")
+        details = RunManager.get_run(str(run_dir))
+        cfg_path = run_dir / "resolved_config.yaml"
 
         params = {
             "model_id": details.model_id,
@@ -108,8 +211,8 @@ def resume_run(run_id: str):
             "preset": details.preset,
             "strategy": details.strategy,
             "device": details.device,
-            "output_dir": run_dir,
-            "config": cfg_path if os.path.exists(cfg_path) else None,
+            "output_dir": str(run_dir),
+            "config": str(cfg_path) if cfg_path.exists() else None,
             "resume": True,
         }
         job = mgr.start_job(params)
@@ -136,7 +239,7 @@ async def stream_events(
     Streams real-time events and replays missed events based on Last-Event-ID.
     """
     mgr = JobManager()
-    active_job = mgr.get_job(run_id)
+    run_dir, active_job = _resolve_run(mgr, run_id)
 
     # Resolve starting event ID
     header_last_id = request.headers.get("last-event-id")
@@ -150,14 +253,14 @@ async def stream_events(
     async def event_generator():
         # 1. Replay historical events
         historical_events = []
-        if active_job:
+        if run_dir is not None and (not active_job or active_job.recovered):
+            try:
+                historical_events = RunManager.get_run_logs(str(run_dir))
+            except OSError:
+                pass
+        if not historical_events and active_job:
             with active_job._lock:
                 historical_events = list(active_job.events)
-        else:
-            try:
-                historical_events = RunManager.get_run_logs(run_id)
-            except Exception:
-                pass
 
         event_counter = 0
         for ev in historical_events:

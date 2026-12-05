@@ -10,12 +10,12 @@ from prunequest.studio.workers import JobManager
 from prunequest.events.models import OptimizationEvent, EventCategory, EventPhase
 
 
-def test_sse_event_streaming_and_replay():
+def test_sse_event_streaming_and_replay(monkeypatch, tmp_path):
+    monkeypatch.setattr(JobManager, "_instance", None)
     app = create_app()
     client = TestClient(app)
 
-    mgr = JobManager(runs_root="runs")
-    mgr.reset()
+    mgr = JobManager(runs_root=str(tmp_path))
 
     with patch("prunequest.studio.workers.job_manager.UnifiedOptimizer.optimize") as mock_opt:
         mock_opt.return_value = OptimizationResult(
@@ -32,7 +32,7 @@ def test_sse_event_streaming_and_replay():
             iterations_completed=1,
             run_dir="runs/test_stream",
         )
-        job = mgr.start_job({"model_id": "test/stream_model", "output_dir": "runs/test_stream"})
+        job = mgr.start_job({"model_id": "test/stream_model", "output_dir": str(tmp_path / "test_stream")})
 
         # Add mock events to job
         ev1 = OptimizationEvent.create(
