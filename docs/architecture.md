@@ -46,3 +46,7 @@ Run state, events, checkpoints, and generated reports are handled by separate mo
 Studio stores job records in `runs/.studio-jobs/` by default. Keep that directory with the run artifacts to preserve Studio job history across restarts. When loading job history after a restart, Studio keeps recorded terminal statuses and marks previously pending, running, or cancelling jobs as interrupted. It replays events from the run's existing event log when available. Restart recovery leaves checkpoint resume as a separate action.
 
 Resuming an interrupted Studio run creates a new job attempt under the original run ID and output directory. Studio uses the saved resolved configuration, including any custom benchmark spec. If the run stopped before writing that configuration, Studio uses its recorded launch settings.
+
+## Preflight memory estimates
+
+Preflight counts the parameters in the model architecture described by its Transformers configuration. It builds the model on PyTorch’s meta device, which provides tensor shapes without downloading checkpoint weights or allocating their storage. Shared parameters such as tied embeddings count once. The estimate uses two bytes per parameter for bfloat16 weights. Working memory and checkpoint disk space use fixed overhead factors, so actual usage varies with batch size, sequence length, and the pruning strategy.

@@ -4,6 +4,7 @@ Tests for PruneQuest Studio API endpoints.
 
 from fastapi.testclient import TestClient
 from prunequest.studio.server import create_app
+from transformers import LlamaConfig
 import tempfile
 import os
 import json
@@ -112,3 +113,34 @@ def test_optimization_preflight():
     assert data["strategy"] in ("joint", "flap", "block")
     assert data["target_retention"] == 0.99
     assert data["disk_sufficient"] is True
+
+
+def test_preflight_weight_estimate_includes_embeddings_and_output_head(tmp_path):
+    config = LlamaConfig(
+        vocab_size=65_536,
+        hidden_size=1024,
+        intermediate_size=4096,
+        num_hidden_layers=2,
+        num_attention_heads=16,
+        num_key_value_heads=4,
+        tie_word_embeddings=False,
+    )
+    config.save_pretrained(tmp_path)
+
+    response = TestClient(create_app()).post(
+        "/api/v1/optimization/preflight",
+        json={"model_id": str(tmp_path), "device": "cpu"},
+    )
+
+    assert response.status_code == 200, response.text
+    hidden = config.hidden_size
+    kv_width = hidden // config.num_attention_heads * config.num_key_value_heads
+    attention = 2 * hidden * (hidden + kv_width)
+    mlp = 3 * hidden * config.intermediate_size
+    layer_norms = 2 * hidden
+    embeddings_and_head = 2 * hidden * config.vocab_size
+    parameters = embeddings_and_head + config.num_hidden_layers * (attention + mlp + layer_norms) + hidden
+    data = response.json()
+    assert data["architecture"] == "llama"
+    assert data["weights_gb"] == round(parameters * 2 / 1024**3, 2)
+    assert data["estimated_peak_memory_gb"] >= data["weights_gb"]

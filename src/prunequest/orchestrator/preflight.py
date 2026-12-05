@@ -13,6 +13,7 @@ from rich.panel import Panel
 from prunequest.orchestrator.strategy import StrategyResolver, PruningStrategy
 from prunequest.orchestrator.presets import OptimizationPreset, get_preset_config
 from prunequest.orchestrator.hardware import HardwareInspector
+from prunequest.orchestrator.model_size import count_model_parameters
 
 
 @dataclass
@@ -31,6 +32,7 @@ class PreflightPlan:
     device: str
     device_name: str
     free_vram_gb: float
+    parameter_count: int
     weights_gb: float
     working_memory_gb: float
     disk_needed_gb: float
@@ -112,10 +114,7 @@ class PreflightChecker:
         if inter_size == 0:
             inter_size = int(hidden_size * 2.7)
 
-        # Approximate parameter estimate
-        # Attention: 4 * hidden^2 per layer; MLP: 3 * hidden * intermediate per layer
-        params_per_layer = (4 * hidden_size * hidden_size) + (3 * hidden_size * inter_size)
-        total_params = params_per_layer * num_layers
+        total_params = count_model_parameters(desc.model_type, desc.raw_config)
 
         mem_needs = HardwareInspector.estimate_memory_needs(total_params)
 
@@ -145,6 +144,7 @@ class PreflightChecker:
             device=resolved_device,
             device_name=hw.device_name if resolved_device.startswith("cuda") else "CPU",
             free_vram_gb=hw.free_vram_gb,
+            parameter_count=total_params,
             weights_gb=mem_needs["weights_gb"],
             working_memory_gb=mem_needs["working_memory_gb"],
             disk_needed_gb=mem_needs["disk_needed_gb"],

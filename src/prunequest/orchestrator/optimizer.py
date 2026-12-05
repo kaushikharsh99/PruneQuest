@@ -153,8 +153,8 @@ class UnifiedOptimizer:
                     status="dry_run_completed",
                     run_id=run_id,
                     best_checkpoint=None,
-                    original_params=int(plan.weights_gb * 1e9 / 2),
-                    final_params=int(plan.weights_gb * 1e9 / 2),
+                    original_params=plan.parameter_count,
+                    final_params=plan.parameter_count,
                     params_pruned=0,
                     compression_ratio=1.0,
                     baseline_accuracy=0.0,
@@ -390,7 +390,7 @@ class UnifiedOptimizer:
                 "status": "interrupted",
                 "stopping_reason": "keyboard_interrupt",
             }
-            orig_params = getattr(plan, "weights_gb", 1.0) * 1e9 / 2
+            orig_params = plan.parameter_count if plan is not None else 500_000_000
             final_params = orig_params
             base_acc = 0.0
             final_acc = 0.0

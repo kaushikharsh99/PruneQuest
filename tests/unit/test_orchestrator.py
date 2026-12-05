@@ -151,7 +151,8 @@ def test_preflight_checker():
     assert plan.model_id == "Qwen/Qwen2.5-0.5B-Instruct"
     assert plan.strategy == PruningStrategy.JOINT
     assert plan.preset == OptimizationPreset.BALANCED
-    assert plan.weights_gb > 0.0
+    assert plan.parameter_count > 0
+    assert plan.weights_gb == HardwareInspector.estimate_memory_needs(plan.parameter_count)["weights_gb"]
 
     # Rendering plan does not raise exception
     PreflightChecker.render_plan(plan)
@@ -165,7 +166,14 @@ def test_preflight_preserves_dataset_and_hardware_warnings():
     # Large enough that the estimated disk need doesn't round to 0 GB.
     descriptor.num_hidden_layers = 32
     descriptor.hidden_size = 4096
-    descriptor.raw_config = {"intermediate_size": 11008}
+    descriptor.raw_config = {
+        "num_hidden_layers": 32,
+        "hidden_size": 4096,
+        "intermediate_size": 11008,
+        "vocab_size": 32000,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+    }
     report = MagicMock(descriptor=descriptor)
 
     # Low free disk space triggers the hardware disk warning.
