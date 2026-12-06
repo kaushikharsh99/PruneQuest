@@ -65,40 +65,47 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
 
   // Inspect model when modelId changes (debounced)
   useEffect(() => {
-    if (!modelId.trim()) {
-      setModelReport(null);
-      return;
-    }
+    const model = modelId.trim();
+    setModelReport(null);
+    setInspectingModel(Boolean(model));
+    if (!model) return;
+
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
-      setInspectingModel(true);
       try {
-        const report = await inspectModel(modelId.trim());
-        setModelReport(report);
+        const report = await inspectModel(model, controller.signal);
+        if (!controller.signal.aborted) setModelReport(report);
       } catch (e: any) {
-        setModelReport({
-          model_id: modelId,
-          supported: false,
-          architecture: 'unknown',
-          tier: 'LEVEL_0',
-          error: e.message,
-        });
+        if (!controller.signal.aborted) {
+          setModelReport({
+            model_id: model,
+            supported: false,
+            architecture: 'unknown',
+            tier: 'LEVEL_0',
+            error: e.message,
+          });
+        }
       } finally {
-        setInspectingModel(false);
+        if (!controller.signal.aborted) setInspectingModel(false);
       }
     }, 400);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [modelId]);
 
   // Run Preflight Plan when primary configuration changes
   useEffect(() => {
-    if (!modelId.trim() || (benchmarkSource === 'custom' && !customDataset.trim())) {
-      setPreflightPlan(null);
-      return;
-    }
+    const hasInputs = Boolean(modelId.trim()) &&
+      (benchmarkSource === 'native' || Boolean(customDataset.trim()));
+    setPreflightPlan(null);
+    setPreflightLoading(hasInputs);
+    if (!hasInputs) return;
 
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
-      setPreflightLoading(true);
       try {
         const req: StartOptimizationRequest = {
           model_id: modelId.trim(),
@@ -114,16 +121,19 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           batch_size: batchSize,
           max_iterations: maxIterations,
         };
-        const plan = await runPreflight(req);
-        setPreflightPlan(plan);
+        const plan = await runPreflight(req, controller.signal);
+        if (!controller.signal.aborted) setPreflightPlan(plan);
       } catch (e: any) {
-        console.error('Preflight error:', e);
+        if (!controller.signal.aborted) console.error('Preflight error:', e);
       } finally {
-        setPreflightLoading(false);
+        if (!controller.signal.aborted) setPreflightLoading(false);
       }
     }, 500);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [
     modelId,
     benchmarkSource,

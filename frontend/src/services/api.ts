@@ -23,11 +23,12 @@ export async function fetchPopularModels(): Promise<any[]> {
   return res.json();
 }
 
-export async function inspectModel(modelId: string): Promise<ModelInspectResult> {
+export async function inspectModel(modelId: string, signal?: AbortSignal): Promise<ModelInspectResult> {
   const res = await fetch(`${BASE_URL}/models/inspect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model_id: modelId }),
+    signal,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -66,11 +67,12 @@ export async function previewDataset(source: string, limit: number = 3): Promise
   return data.samples || [];
 }
 
-export async function runPreflight(params: StartOptimizationRequest): Promise<PreflightResponse> {
+export async function runPreflight(params: StartOptimizationRequest, signal?: AbortSignal): Promise<PreflightResponse> {
   const res = await fetch(`${BASE_URL}/optimization/preflight`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
+    signal,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
