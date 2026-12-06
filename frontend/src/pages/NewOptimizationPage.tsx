@@ -30,6 +30,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   // Form State
   const [modelId, setModelId] = useState<string>('Qwen/Qwen2.5-0.5B-Instruct');
   const [benchmarkSource, setBenchmarkSource] = useState<'native' | 'custom'>('native');
+  const [benchmarkQuery, setBenchmarkQuery] = useState('');
   const [selectedBenchmark, setSelectedBenchmark] = useState<string>('gsm8k');
   const [customDataset, setCustomDataset] = useState<string>('');
   const [inputColumn, setInputColumn] = useState<string>('');
@@ -176,6 +177,13 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     }
   };
 
+  const query = benchmarkQuery.trim().toLowerCase();
+  const visibleBenchmarks = benchmarks.filter((benchmark) =>
+    [benchmark.name, benchmark.category, benchmark.description].some((value) =>
+      value?.toLowerCase().includes(query)
+    )
+  );
+
   const isFormValid =
     modelId.trim().length > 0 &&
     (benchmarkSource === 'native' || customDataset.trim().length > 0) &&
@@ -317,37 +325,54 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           </div>
 
           {benchmarkSource === 'native' ? (
-            <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <legend className="sr-only">Catalog benchmark</legend>
-              {benchmarks.map((b) => (
-                <label
-                  key={b.name}
-                  className={`block p-3.5 rounded-xl border cursor-pointer transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
-                    selectedBenchmark === b.name
-                      ? 'border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
-                      : 'border-surface-border bg-surface-50 hover:bg-surface-100'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="benchmark"
-                    value={b.name}
-                    checked={selectedBenchmark === b.name}
-                    onChange={() => setSelectedBenchmark(b.name)}
-                    className="sr-only"
-                  />
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-stone-900 text-sm">{b.name}</span>
-                    {b.recommended && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider bg-sage-200 text-sage-800 px-1.5 py-0.5 rounded">
-                        Recommended
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-stone-500 mt-1 line-clamp-2">{b.description}</p>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <label className="block text-xs font-semibold text-stone-700">
+                  Find a benchmark
+                  <input type="search" value={benchmarkQuery} onChange={(event) => setBenchmarkQuery(event.target.value)}
+                    placeholder="Search by name or category"
+                    className="mt-1 block w-full rounded-lg border border-surface-border bg-white px-3 py-2 text-sm font-normal" />
                 </label>
-              ))}
-            </fieldset>
+                <p className="text-xs text-stone-600" role="status">
+                  {visibleBenchmarks.length} of {benchmarks.length} benchmarks · Selected: {selectedBenchmark}
+                </p>
+              </div>
+              {visibleBenchmarks.length === 0 && (
+                <p className="text-xs text-stone-600">{query ? 'No benchmarks match your search.' : 'No catalog benchmarks available.'}</p>
+              )}
+              <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <legend className="sr-only">Catalog benchmark</legend>
+                {visibleBenchmarks.map((b) => (
+                  <label
+                    key={b.name}
+                    className={`block p-3.5 rounded-xl border cursor-pointer transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
+                      selectedBenchmark === b.name
+                        ? 'border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
+                        : 'border-surface-border bg-surface-50 hover:bg-surface-100'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="benchmark"
+                      value={b.name}
+                      checked={selectedBenchmark === b.name}
+                      onChange={() => setSelectedBenchmark(b.name)}
+                      className="sr-only"
+                    />
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-stone-900 text-sm">{b.name}</span>
+                      {b.recommended && (
+                        <span className="text-[10px] font-bold uppercase tracking-wider bg-sage-200 text-sage-800 px-1.5 py-0.5 rounded">
+                          Recommended
+                        </span>
+                      )}
+                    </div>
+                    {b.category && <p className="mt-1 text-[11px] font-medium capitalize text-sage-800">{b.category}</p>}
+                    <p className="text-xs text-stone-500 mt-1 line-clamp-2">{b.description}</p>
+                  </label>
+                ))}
+              </fieldset>
+            </div>
           ) : (
             <div className="space-y-3 p-4 rounded-xl border border-surface-border bg-surface-50">
               <div>
