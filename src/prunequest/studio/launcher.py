@@ -80,7 +80,8 @@ def launch_studio(
 
     # 2. Port resolution
     target_port = port or find_available_port(start_port=8765)
-    url = f"http://{host}:{target_port}"
+    url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    url = f"http://{url_host}:{target_port}"
 
     # 3. Static assets inspection
     resolved_static = static_dir or DEFAULT_STATIC_DIR
