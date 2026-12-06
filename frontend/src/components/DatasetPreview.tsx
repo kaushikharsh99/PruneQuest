@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { inspectDataset, previewDataset } from '../services/api';
-import { DatasetInput, DatasetInspectResult, DatasetPreviewSample } from '../types';
+import { inspectDataset, previewDataset, validateDataset } from '../services/api';
+import { DatasetInput, DatasetInspectResult, DatasetPreviewSample, DatasetValidationResult } from '../types';
 
-export function DatasetPreview({ input }: { input: DatasetInput }) {
+interface DatasetPreviewProps {
+  input: DatasetInput;
+  onValidationChange: (valid: boolean) => void;
+}
+
+export function DatasetPreview({ input, onValidationChange }: DatasetPreviewProps) {
   const request = useRef<AbortController | null>(null);
   const [inspection, setInspection] = useState<DatasetInspectResult | null>(null);
   const [samples, setSamples] = useState<DatasetPreviewSample[]>([]);
+  const [validation, setValidation] = useState<DatasetValidationResult | null>(null);
+  const [validating, setValidating] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -16,6 +24,9 @@ export function DatasetPreview({ input }: { input: DatasetInput }) {
     const controller = new AbortController();
     request.current = controller;
     setInspection(null);
+    setValidation(null);
+    setValidationError(null);
+    onValidationChange(false);
     setSamples([]);
     setError(null);
     setLoading(true);
@@ -35,9 +46,30 @@ export function DatasetPreview({ input }: { input: DatasetInput }) {
     setLoading(false);
   }
 
+  async function runValidation() {
+    const controller = new AbortController();
+    request.current = controller;
+    setValidationError(null);
+    setValidation(null);
+    setValidating(true);
+    onValidationChange(false);
+    try {
+      const result = await validateDataset(input, controller.signal);
+      if (controller.signal.aborted) return;
+      setValidation(result);
+      onValidationChange(result.valid);
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setValidationError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      if (!controller.signal.aborted) setValidating(false);
+    }
+  }
+
   return (
     <div className="space-y-3 border-t border-surface-border pt-3 text-xs">
-      <button type="button" onClick={loadPreview} disabled={loading}
+      <button type="button" onClick={loadPreview} disabled={loading || validating}
         className="rounded-lg border border-surface-border bg-white px-3 py-2 font-semibold text-stone-700 disabled:opacity-60">
         {loading ? 'Inspecting dataset…' : 'Inspect and preview dataset'}
       </button>
@@ -69,6 +101,32 @@ export function DatasetPreview({ input }: { input: DatasetInput }) {
         </div>
       )}
       {inspection && !samples.length && !error && <p>No sample prompts were returned.</p>}
+      {inspection && (
+        <button type="button" onClick={runValidation} disabled={loading || validating}
+          className="rounded-lg bg-sage-700 px-3 py-2 font-semibold text-white disabled:opacity-60">
+          {validating ? 'Validating dataset…' : 'Validate dataset'}
+        </button>
+      )}
+      {validationError && <p role="alert" className="text-rose-800">{validationError}</p>}
+      {validation && (
+        <div role="status" className="space-y-1 rounded-lg border border-surface-border bg-white p-3">
+          <h3 className="font-semibold">{validation.valid ? 'Dataset ready' : 'Dataset needs changes'}</h3>
+          {validation.valid && <p>Recommended scorer: {validation.summary.recommended_scorer}</p>}
+          {Object.entries(validation.summary.partition_counts).length > 0 && (
+            <p>{Object.entries(validation.summary.partition_counts).map(([split, total]) => `${split}: ${total}`).join(' · ')}</p>
+          )}
+          {validation.errors.length > 0 && (
+            <ul className="list-disc pl-4 text-rose-800">
+              {validation.errors.map((item, index) => <li key={index}>{item}</li>)}
+            </ul>
+          )}
+          {validation.warnings.length > 0 && (
+            <ul className="list-disc pl-4 text-amber-900">
+              {validation.warnings.map((item, index) => <li key={index}>{item}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -40,6 +40,17 @@ export interface DatasetInput {
   target_column?: string;
 }
 
+export interface DatasetValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  summary: {
+    partition_counts: Record<string, number>;
+    task_type: string;
+    recommended_scorer: string;
+  };
+}
+
 export interface DatasetPreviewSample {
   id: string;
   rendered_prompt: string;

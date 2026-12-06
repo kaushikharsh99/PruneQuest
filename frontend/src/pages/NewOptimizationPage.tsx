@@ -38,6 +38,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const [customDataset, setCustomDataset] = useState<string>('');
   const [inputColumn, setInputColumn] = useState<string>('');
   const [targetColumn, setTargetColumn] = useState<string>('');
+  const [validatedDataset, setValidatedDataset] = useState<string | null>(null);
   const [retention, setRetention] = useState<number>(0.99);
   const [preset, setPreset] = useState<string>('balanced');
 
@@ -189,9 +190,12 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     )
   );
 
+  const datasetKey = JSON.stringify([customDataset.trim(), inputColumn.trim(), targetColumn.trim()]);
+  const customDatasetReady = validatedDataset === datasetKey;
+
   const isFormValid =
     modelId.trim().length > 0 &&
-    (benchmarkSource === 'native' || customDataset.trim().length > 0) &&
+    (benchmarkSource === 'native' || customDatasetReady) &&
     (!preflightPlan || preflightPlan.valid);
 
   return (
@@ -319,7 +323,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
             <div className="inline-flex rounded-lg border border-surface-border p-0.5 bg-surface-100 text-xs">
               <button
                 type="button"
-                onClick={() => setBenchmarkSource('native')}
+                onClick={() => { setBenchmarkSource('native'); setValidatedDataset(null); }}
                 className={`px-3 py-1 rounded-md font-medium transition-colors ${
                   benchmarkSource === 'native'
                     ? 'bg-white text-stone-900 shadow-sm'
@@ -400,7 +404,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 <input
                   type="text"
                   value={customDataset}
-                  onChange={(e) => setCustomDataset(e.target.value)}
+                  onChange={(e) => { setCustomDataset(e.target.value); setValidatedDataset(null); }}
                   placeholder="e.g. ./data/math.jsonl, data/test.parquet, or cais/mmlu"
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white text-sm focus:outline-none focus:ring-2 focus:ring-sage-500"
                 />
@@ -413,7 +417,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   <input
                     type="text"
                     value={inputColumn}
-                    onChange={(e) => setInputColumn(e.target.value)}
+                    onChange={(e) => { setInputColumn(e.target.value); setValidatedDataset(null); }}
                     placeholder="Auto-detected if empty"
                     className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-white"
                   />
@@ -425,7 +429,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   <input
                     type="text"
                     value={targetColumn}
-                    onChange={(e) => setTargetColumn(e.target.value)}
+                    onChange={(e) => { setTargetColumn(e.target.value); setValidatedDataset(null); }}
                     placeholder="Auto-detected if empty"
                     className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-white"
                   />
@@ -433,7 +437,8 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
               </div>
               {customDataset.trim() && (
                 <DatasetPreview
-                  key={JSON.stringify([customDataset.trim(), inputColumn.trim(), targetColumn.trim()])}
+                  key={datasetKey}
+                  onValidationChange={(valid) => setValidatedDataset(valid ? datasetKey : null)}
                   input={{
                     source: customDataset.trim(),
                     input_column: inputColumn.trim() || undefined,
@@ -672,6 +677,9 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
 
         {/* Start Button */}
         <div className="pt-2">
+          {benchmarkSource === 'custom' && !customDatasetReady && (
+            <p className="mb-2 text-xs text-stone-600">Validate the custom dataset to start optimization.</p>
+          )}
           <button
             type="button"
             disabled={!isFormValid || starting}

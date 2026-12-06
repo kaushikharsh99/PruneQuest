@@ -6,6 +6,7 @@ import {
   DatasetInspectResult,
   DatasetInput,
   DatasetPreviewSample,
+  DatasetValidationResult,
   PreflightResponse,
   StartOptimizationRequest,
   RunSummaryItem,
@@ -76,6 +77,20 @@ export async function previewDataset(input: DatasetInput, signal?: AbortSignal):
   if (!res.ok) throw new Error('Failed to preview dataset samples');
   const data = await res.json();
   return data.samples || [];
+}
+
+export async function validateDataset(input: DatasetInput, signal?: AbortSignal): Promise<DatasetValidationResult> {
+  const res = await fetch(`${BASE_URL}/datasets/validate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw new Error(error.detail || 'Failed to validate dataset');
+  }
+  return res.json();
 }
 
 export async function runPreflight(params: StartOptimizationRequest, signal?: AbortSignal): Promise<PreflightResponse> {

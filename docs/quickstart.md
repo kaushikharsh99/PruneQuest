@@ -54,3 +54,9 @@ The package also provides `block-based` / `block` commands, `flap` / `flap-based
 ## Development setup
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for editable installation, linting, and test commands. The [documentation index](index.md) links to architecture, compatibility, benchmark, and pruning details.
+
+## Use a custom dataset in Studio
+
+In **New Optimization**, choose **Custom Dataset** and enter a local dataset path or Hugging Face dataset ID. Select **Inspect and preview dataset** to check the inferred columns and read sample prompts and expected targets. Use the optional column fields if the inferred mapping needs correction.
+
+Select **Validate dataset** to check the current source and mapping. Studio enables **Start Optimization** when validation passes. Editing the source or either mapped column requires a new validation.
