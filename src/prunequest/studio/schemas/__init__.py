@@ -26,6 +26,7 @@ class ModelInspectRequest(BaseModel):
 
 class ModelInspectResponse(BaseModel):
     model_id: str
+    revision: Optional[str] = None
     supported: bool
     architecture: str
     tier: str

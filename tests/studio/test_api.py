@@ -169,3 +169,22 @@ def test_preflight_reports_effective_search_limits(tmp_path):
             assert response.status_code == 200, response.text
             body = response.json()
             assert (body["max_iterations"], body["batch_size"]) == expected
+
+
+def test_model_inspection_loads_the_requested_revision(monkeypatch):
+    requested = []
+
+    def load_config(model_id, *, revision, trust_remote_code):
+        requested.append((model_id, revision, trust_remote_code))
+        return LlamaConfig(hidden_size=32, num_hidden_layers=2, num_attention_heads=4)
+
+    monkeypatch.setattr("prunequest.models.discovery.AutoConfig.from_pretrained", load_config)
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/api/v1/models/inspect", json={"model_id": "test/model", "revision": "abc1234"}
+        )
+
+    assert response.status_code == 200
+    assert requested == [("test/model", "abc1234", False)]
+    assert response.json()["revision"] == "abc1234"
+    assert response.json()["architecture"] == "llama"

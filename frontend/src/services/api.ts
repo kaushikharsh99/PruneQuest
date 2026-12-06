@@ -24,11 +24,11 @@ export async function fetchPopularModels(): Promise<any[]> {
   return res.json();
 }
 
-export async function inspectModel(modelId: string, signal?: AbortSignal): Promise<ModelInspectResult> {
+export async function inspectModel(modelId: string, signal?: AbortSignal, revision?: string): Promise<ModelInspectResult> {
   const res = await fetch(`${BASE_URL}/models/inspect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model_id: modelId }),
+    body: JSON.stringify({ model_id: modelId, revision }),
     signal,
   });
   if (!res.ok) {

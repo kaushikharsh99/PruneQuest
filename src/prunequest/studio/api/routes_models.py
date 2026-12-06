@@ -64,8 +64,9 @@ def inspect_model(req: ModelInspectRequest):
     """
     Inspects model architecture, parameters, and compatibility without downloading weights.
     """
+    revision = req.revision.strip() if req.revision else None
     try:
-        report = ModelInspector.inspect(req.model_id)
+        report = ModelInspector.inspect(req.model_id, revision=revision or None)
         desc = report.descriptor
         raw_cfg = desc.raw_config or {}
 
@@ -96,6 +97,7 @@ def inspect_model(req: ModelInspectRequest):
 
         return ModelInspectResponse(
             model_id=req.model_id,
+            revision=revision or None,
             supported=is_supported,
             architecture=desc.model_type,
             tier=report.capability_level.name,
@@ -106,10 +108,12 @@ def inspect_model(req: ModelInspectRequest):
             estimated_params=estimated_params,
             estimated_weights_gb=weights_gb,
             recommendations=recommendation,
+            error=report.notes[0] if desc.model_type == "unknown" and report.notes else None,
         )
     except Exception as e:
         return ModelInspectResponse(
             model_id=req.model_id,
+            revision=revision or None,
             supported=False,
             architecture="unknown",
             tier="LEVEL_0_UNSUPPORTED",

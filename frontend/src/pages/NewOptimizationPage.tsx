@@ -29,6 +29,7 @@ interface NewOptimizationPageProps {
 export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStartJob }) => {
   // Form State
   const [modelId, setModelId] = useState<string>('Qwen/Qwen2.5-0.5B-Instruct');
+  const [modelRevision, setModelRevision] = useState('');
   const [benchmarkSource, setBenchmarkSource] = useState<'native' | 'custom'>('native');
   const [benchmarkQuery, setBenchmarkQuery] = useState('');
   const [selectedBenchmark, setSelectedBenchmark] = useState<string>('gsm8k');
@@ -74,7 +75,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const report = await inspectModel(model, controller.signal);
+        const report = await inspectModel(model, controller.signal, modelRevision.trim() || undefined);
         if (!controller.signal.aborted) setModelReport(report);
       } catch (e: any) {
         if (!controller.signal.aborted) {
@@ -95,7 +96,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
       clearTimeout(timer);
       controller.abort();
     };
-  }, [modelId]);
+  }, [modelId, modelRevision]);
 
   // Run Preflight Plan when primary configuration changes
   useEffect(() => {
@@ -232,6 +233,17 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
             )}
           </div>
 
+          <label className="block text-xs font-semibold text-stone-700">
+            Model revision for inspection (optional)
+            <input
+              type="text"
+              value={modelRevision}
+              onChange={(event) => setModelRevision(event.target.value)}
+              placeholder="Commit SHA or tag"
+              className="mt-1 block w-full rounded-lg border border-surface-border bg-white px-3 py-2 font-mono text-sm"
+            />
+          </label>
+
           {/* Quick Popular Model Chips */}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="text-xs text-stone-400">Popular:</span>
@@ -271,6 +283,8 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                     {modelReport.architecture} architecture
                   </span>{' '}
                   • {modelReport.tier}
+                  {modelReport.revision && <span className="ml-1 font-mono">({modelReport.revision})</span>}
+                  {modelReport.error && <p className="mt-1 break-words">{modelReport.error}</p>}
                   {modelReport.estimated_params && (
                     <span className="ml-1 text-stone-600">
                       (~{(modelReport.estimated_params / 1e9).toFixed(2)}B params, ~

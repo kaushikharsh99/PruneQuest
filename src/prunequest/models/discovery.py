@@ -76,11 +76,14 @@ class ModelInspector:
         cls,
         model_id_or_path: str,
         trust_remote_code: bool = False,
+        *,
+        revision: Optional[str] = None,
     ) -> ModelInspectionReport:
         try:
             config = AutoConfig.from_pretrained(
                 model_id_or_path,
                 trust_remote_code=trust_remote_code,
+                revision=revision,
             )
         except Exception as e:
             # Level 0: could not load config

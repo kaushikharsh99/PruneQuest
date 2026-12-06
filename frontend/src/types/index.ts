@@ -13,6 +13,7 @@ export interface SystemInfo {
 
 export interface ModelInspectResult {
   model_id: string;
+  revision?: string | null;
   supported: boolean;
   architecture: string;
   tier: string;
