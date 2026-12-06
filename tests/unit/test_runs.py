@@ -6,6 +6,9 @@ Tests RunManager discovery, inspection, sorting/filtering, comparison, logs, and
 import os
 import json
 import tempfile
+import subprocess
+import sys
+from pathlib import Path
 import pytest
 from prunequest.runs import RunManager, RunLock, RunLockError
 from prunequest.events.models import EventCategory
@@ -89,34 +92,57 @@ def test_run_manager_logs():
         assert val_logs[0].event_type == EventCategory.CANDIDATE_ACCEPTED
 
 
-def test_run_lock_concurrency_and_stale_detection():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        run_dir = os.path.join(tmpdir, "locked_run")
+def test_run_lock_rejects_a_second_holder(tmp_path):
+    lock = RunLock(str(tmp_path))
+    with lock:
+        with pytest.raises(RunLockError, match="already locked"):
+            RunLock(str(tmp_path)).acquire()
 
-        # 1. Acquire lock
-        lock1 = RunLock(run_dir)
-        lock1.acquire()
-        assert os.path.exists(lock1.lock_file)
+        contender = (
+            "import sys; from prunequest.runs import RunLock; "
+            "RunLock(sys.argv[1]).acquire()"
+        )
+        result = _run_lock_subprocess(contender, tmp_path)
+        assert result.returncode != 0
+        assert "RunLockError" in result.stderr
+    assert not Path(lock.lock_file).exists()
 
-        # 2. Acquiring with same active process is allowed or re-entrant
-        # Simulate active external process holding lock
-        lock_file_path = os.path.join(run_dir, ".run.lock")
-        with open(lock_file_path, "w") as f:
-            # PID 1 (init/systemd) is always alive on Linux
-            json.dump({"pid": 1, "acquired_at": "2026-11-11T10:00:00Z"}, f)
 
-        lock2 = RunLock(run_dir)
-        with pytest.raises(RunLockError) as exc:
-            lock2.acquire()
-        assert "is locked by active process PID 1" in str(exc.value)
+def test_run_lock_recovers_after_a_process_exits_without_releasing(tmp_path):
+    holder = (
+        "import os, sys; from prunequest.runs import RunLock; "
+        "lock = RunLock(sys.argv[1]); lock.acquire(); os._exit(0)"
+    )
+    result = _run_lock_subprocess(holder, tmp_path)
+    assert result.returncode == 0, result.stderr
 
-        # 3. Simulate dead process PID (PID 99999999 is dead)
-        with open(lock_file_path, "w") as f:
-            json.dump({"pid": 99999999, "acquired_at": "2026-11-11T10:00:00Z"}, f)
+    lock = RunLock(str(tmp_path))
+    assert Path(lock.lock_file).exists()
+    with lock:
+        assert json.loads(Path(lock.lock_file).read_text())["pid"] == os.getpid()
 
-        # Dead PID stale lock should be reclaimed safely without raising RunLockError
-        lock3 = RunLock(run_dir)
-        lock3.acquire()
-        assert lock3._acquired is True
-        lock3.release()
-        assert not os.path.exists(lock_file_path)
+
+def test_run_lock_respects_live_legacy_lock(tmp_path, monkeypatch):
+    lock = RunLock(str(tmp_path))
+    metadata = Path(lock.lock_file)
+    metadata.write_text(json.dumps({"pid": 42}))
+    monkeypatch.setattr("prunequest.runs.manager.psutil.pid_exists", lambda pid: pid == 42)
+
+    with pytest.raises(RunLockError, match="active process PID 42"):
+        lock.acquire()
+    assert json.loads(metadata.read_text()) == {"pid": 42}
+
+    metadata.write_text(json.dumps({"pid": 43}))
+    with lock:
+        assert json.loads(metadata.read_text())["pid"] == os.getpid()
+
+
+def _run_lock_subprocess(script, run_dir):
+    source_dir = Path(__file__).resolve().parents[2] / "src"
+    return subprocess.run(
+        [sys.executable, "-c", script, str(run_dir)],
+        env={**os.environ, "PYTHONPATH": str(source_dir)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )

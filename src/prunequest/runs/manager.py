@@ -9,6 +9,9 @@ import json
 import time
 from typing import List, Optional, Dict, Any
 
+from filelock import FileLock, Timeout
+import psutil
+
 from prunequest.runs.models import RunSummary, RunDetails, RunComparison
 from prunequest.events.models import OptimizationEvent
 
@@ -27,57 +30,54 @@ class RunLock:
     def __init__(self, run_dir: str):
         self.run_dir = run_dir
         self.lock_file = os.path.join(run_dir, ".run.lock")
-        self._acquired = False
+        # The OS lock has its own file. Removing the metadata never changes
+        # the file used to coordinate competing lock holders.
+        self._guard = FileLock(f"{self.lock_file}.guard", timeout=0)
 
     def acquire(self):
         os.makedirs(self.run_dir, exist_ok=True)
-        pid = os.getpid()
+        if self._guard.is_locked:
+            raise RunLockError(f"Run directory '{self.run_dir}' is already locked.")
+        try:
+            self._guard.acquire()
+        except Timeout as exc:
+            raise RunLockError(f"Run directory '{self.run_dir}' is already locked.") from exc
 
-        if os.path.exists(self.lock_file):
-            holder_pid = None
+        try:
             try:
-                with open(self.lock_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                holder_pid = data.get("pid")
-            except Exception:
-                pass
+                with open(self.lock_file, encoding="utf-8") as stream:
+                    previous = json.load(stream)
+            except (FileNotFoundError, ValueError):
+                previous = {}
 
-            if holder_pid and holder_pid != pid:
-                is_alive = False
-                try:
-                    os.kill(holder_pid, 0)
-                    is_alive = True
-                except PermissionError:
-                    # Process exists, owned by another user (e.g. root/PID 1)
-                    is_alive = True
-                except ProcessLookupError:
-                    # Process is dead
-                    is_alive = False
-                except OSError:
-                    is_alive = False
-
-                if is_alive:
+            # Older PruneQuest releases stored only PID metadata. Keep
+            # respecting their active locks. A modern owner holds the guard,
+            # so its metadata is stale once we have acquired the guard.
+            if isinstance(previous, dict) and not previous.get("guarded"):
+                holder_pid = previous.get("pid")
+                if type(holder_pid) is int and holder_pid > 0 and psutil.pid_exists(holder_pid):
                     raise RunLockError(
-                        f"Run directory '{self.run_dir}' is locked by active process PID {holder_pid}. "
-                        "Concurrent optimization on the same directory is prevented."
+                        f"Run directory '{self.run_dir}' is locked by active process PID {holder_pid}."
                     )
 
-        # Write current lock
-        lock_data = {
-            "pid": pid,
-            "acquired_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        with open(self.lock_file, "w", encoding="utf-8") as f:
-            json.dump(lock_data, f)
-        self._acquired = True
+            with open(self.lock_file, "w", encoding="utf-8") as stream:
+                json.dump({
+                    "pid": os.getpid(),
+                    "acquired_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "guarded": True,
+                }, stream)
+        except BaseException:
+            self._guard.release()
+            raise
 
     def release(self):
-        if self._acquired and os.path.exists(self.lock_file):
+        if self._guard.is_locked:
             try:
-                os.remove(self.lock_file)
-            except OSError:
+                os.unlink(self.lock_file)
+            except FileNotFoundError:
                 pass
-            self._acquired = False
+            finally:
+                self._guard.release()
 
     def __enter__(self):
         self.acquire()

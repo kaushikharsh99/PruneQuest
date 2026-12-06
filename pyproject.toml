@@ -27,6 +27,8 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.0.0",
+    "filelock>=3.0.0",
+    "psutil>=5.9.0",
     "transformers>=4.40.0",
     "accelerate>=0.28.0",
     "safetensors>=0.4.0",
