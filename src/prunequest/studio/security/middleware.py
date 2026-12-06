@@ -4,7 +4,7 @@ Enforces loopback origin protection, host header validation,
 path traversal checks, and token sanitization.
 """
 
-import os
+from pathlib import Path
 from typing import Set, Optional
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -78,9 +78,7 @@ def validate_safe_path(path: str, base_dir: Optional[str] = None) -> str:
     Validates that a path does not perform unsafe directory traversal.
     Returns normalized absolute path.
     """
-    normalized = os.path.abspath(os.path.expanduser(path))
-    if base_dir:
-        base_abs = os.path.abspath(base_dir)
-        if not normalized.startswith(base_abs):
-            raise ValueError(f"Path '{path}' escapes authorized base directory '{base_dir}'")
-    return normalized
+    normalized = Path(path).expanduser().resolve()
+    if base_dir and not normalized.is_relative_to(Path(base_dir).expanduser().resolve()):
+        raise ValueError(f"Path '{path}' escapes authorized base directory '{base_dir}'")
+    return str(normalized)
