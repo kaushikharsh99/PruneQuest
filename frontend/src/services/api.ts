@@ -4,6 +4,8 @@ import {
   ModelInspectResult,
   BenchmarkInfo,
   DatasetInspectResult,
+  DatasetInput,
+  DatasetPreviewSample,
   PreflightResponse,
   StartOptimizationRequest,
   RunSummaryItem,
@@ -50,11 +52,12 @@ export async function fetchBenchmarks(): Promise<BenchmarkInfo[]> {
   return res.json();
 }
 
-export async function inspectDataset(source: string): Promise<DatasetInspectResult> {
+export async function inspectDataset(input: DatasetInput, signal?: AbortSignal): Promise<DatasetInspectResult> {
   const res = await fetch(`${BASE_URL}/datasets/inspect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source }),
+    body: JSON.stringify(input),
+    signal,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -63,11 +66,12 @@ export async function inspectDataset(source: string): Promise<DatasetInspectResu
   return res.json();
 }
 
-export async function previewDataset(source: string, limit: number = 3): Promise<any[]> {
+export async function previewDataset(input: DatasetInput, signal?: AbortSignal): Promise<DatasetPreviewSample[]> {
   const res = await fetch(`${BASE_URL}/datasets/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source, limit }),
+    body: JSON.stringify({ ...input, limit: 3 }),
+    signal,
   });
   if (!res.ok) throw new Error('Failed to preview dataset samples');
   const data = await res.json();

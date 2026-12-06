@@ -34,24 +34,32 @@ export interface BenchmarkInfo {
   recommended: boolean;
 }
 
+export interface DatasetInput {
+  source: string;
+  input_column?: string;
+  target_column?: string;
+}
+
+export interface DatasetPreviewSample {
+  id: string;
+  rendered_prompt: string;
+  target: string;
+}
+
 export interface DatasetInspectResult {
   source: string;
   source_type: string;
   detected_task: string;
   schema_info: {
     columns: string[];
-    column_types: Record<string, string>;
     num_records: number;
     available_splits: string[];
   };
   field_mapping: {
-    input_column: string;
-    target_column: string;
+    input_column: string | null;
+    target_column: string | null;
     confidence: string;
-    reasoning: string;
   };
-  candidate_inputs: string[];
-  candidate_targets: string[];
   warnings: string[];
 }
 

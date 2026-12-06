@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { DatasetPreview } from '../components/DatasetPreview';
 import {
   Sparkles,
   ChevronDown,
@@ -430,6 +431,16 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   />
                 </div>
               </div>
+              {customDataset.trim() && (
+                <DatasetPreview
+                  key={JSON.stringify([customDataset.trim(), inputColumn.trim(), targetColumn.trim()])}
+                  input={{
+                    source: customDataset.trim(),
+                    input_column: inputColumn.trim() || undefined,
+                    target_column: targetColumn.trim() || undefined,
+                  }}
+                />
+              )}
             </div>
           )}
         </div>
