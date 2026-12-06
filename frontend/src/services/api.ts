@@ -24,6 +24,12 @@ export async function fetchPopularModels(): Promise<any[]> {
   return res.json();
 }
 
+export async function fetchStrategySupport(): Promise<Record<string, string[]>> {
+  const res = await fetch(`${BASE_URL}/models/strategy-support`);
+  if (!res.ok) throw new Error('Failed to load strategy support');
+  return res.json();
+}
+
 export async function inspectModel(modelId: string, signal?: AbortSignal, revision?: string): Promise<ModelInspectResult> {
   const res = await fetch(`${BASE_URL}/models/inspect`, {
     method: 'POST',

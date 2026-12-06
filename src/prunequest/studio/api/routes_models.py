@@ -5,6 +5,7 @@ Model discovery and inspection API routes for PruneQuest Studio.
 from typing import List, Dict, Any
 from fastapi import APIRouter
 from prunequest.models.discovery import ModelInspector, CapabilityLevel
+from prunequest.orchestrator.strategy import StrategyResolver
 from prunequest.studio.schemas import ModelInspectRequest, ModelInspectResponse
 
 router = APIRouter(prefix="/api/v1/models", tags=["models"])
@@ -57,6 +58,19 @@ POPULAR_MODELS: List[Dict[str, Any]] = [
 def get_popular_models():
     """Returns curated list of popular verified models."""
     return POPULAR_MODELS
+
+
+@router.get("/strategy-support")
+def get_strategy_support() -> dict[str, list[str]]:
+    """Return the model families admitted by each pruning strategy."""
+    flap = StrategyResolver.FLAP_SUPPORTED_TYPES
+    block = StrategyResolver.BLOCK_SUPPORTED_TYPES
+    return {
+        "auto": sorted(flap | block),
+        "joint": sorted(flap & block),
+        "flap": sorted(flap),
+        "block": sorted(block),
+    }
 
 
 @router.post("/inspect", response_model=ModelInspectResponse)

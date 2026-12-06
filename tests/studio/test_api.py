@@ -188,3 +188,15 @@ def test_model_inspection_loads_the_requested_revision(monkeypatch):
     assert requested == [("test/model", "abc1234", False)]
     assert response.json()["revision"] == "abc1234"
     assert response.json()["architecture"] == "llama"
+
+
+def test_strategy_support_lists_families_by_pruning_method():
+    with TestClient(create_app()) as client:
+        response = client.get("/api/v1/models/strategy-support")
+
+    assert response.status_code == 200
+    support = {strategy: set(families) for strategy, families in response.json().items()}
+    assert {"llama", "qwen2", "mistral"} <= support["joint"]
+    assert {"gemma", "phi3"} <= support["block"] - support["flap"]
+    assert support["joint"] == support["flap"] & support["block"]
+    assert support["auto"] == support["flap"] | support["block"]

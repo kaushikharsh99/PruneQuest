@@ -17,6 +17,7 @@ import {
 import {
   fetchBenchmarks,
   fetchPopularModels,
+  fetchStrategySupport,
   inspectModel,
   runPreflight,
   startOptimization,
@@ -49,6 +50,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
 
   // Catalog & Inspection State
   const [benchmarks, setBenchmarks] = useState<BenchmarkInfo[]>([]);
+  const [strategySupport, setStrategySupport] = useState<Record<string, string[]>>({});
   const [popularModels, setPopularModels] = useState<any[]>([]);
   const [inspectingModel, setInspectingModel] = useState<boolean>(false);
   const [modelReport, setModelReport] = useState<ModelInspectResult | null>(null);
@@ -63,6 +65,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   useEffect(() => {
     fetchBenchmarks().then(setBenchmarks).catch(console.error);
     fetchPopularModels().then(setPopularModels).catch(console.error);
+    fetchStrategySupport().then(setStrategySupport).catch(console.error);
   }, []);
 
   // Inspect model when modelId changes (debounced)
@@ -581,8 +584,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           {showAdvanced && (
             <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2">
               <div>
-                <label className="block font-medium text-stone-700 mb-1">Pruning Strategy</label>
+                <label htmlFor="pruning-strategy" className="block font-medium text-stone-700 mb-1">Pruning Strategy</label>
                 <select
+                  id="pruning-strategy"
+                  aria-describedby={strategySupport[strategy] ? 'pruning-strategy-support' : undefined}
                   value={strategy}
                   onChange={(e) => setStrategy(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
@@ -592,6 +597,11 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   <option value="flap">FLAP (Width / Channel Pruning Only)</option>
                   <option value="block">Block (Depth / Layer Pruning Only)</option>
                 </select>
+                {strategySupport[strategy] && (
+                  <p id="pruning-strategy-support" className="mt-2 leading-relaxed text-stone-600" aria-live="polite">
+                    Supported model families: {strategySupport[strategy].join(', ')}
+                  </p>
+                )}
               </div>
 
               <div>
