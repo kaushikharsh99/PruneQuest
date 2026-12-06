@@ -120,6 +120,7 @@ def list_runs(
                 created_at=details.created_at,
                 resumable=details.resumable,
                 run_dir=details.run_dir,
+                retention_target_pct=details.retention_target_pct,
             )
         summary.status = job.status
         summary.resumable = _job_is_resumable(job, run_dir)

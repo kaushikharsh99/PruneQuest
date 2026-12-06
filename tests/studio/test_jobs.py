@@ -283,3 +283,21 @@ def test_studio_start_reports_the_optimizers_output_id(monkeypatch, tmp_path):
         assert job.result["run_id"] == job.run_id == response.json()["run_id"] == output.name
         assert manager.get_job(output.name) is job
         assert client.get(f"/api/v1/runs/{output.name}").json()["run_id"] == output.name
+
+
+def test_home_retention_target_uses_saved_settings(monkeypatch, tmp_path):
+    monkeypatch.setattr(JobManager, "_instance", None)
+    manager = JobManager(str(tmp_path))
+    (tmp_path / "past").mkdir()
+    (tmp_path / "past" / "manifest.json").write_text(
+        json.dumps({"run_id": "past", "status": "completed", "retention_target": 0.976}),
+        encoding="utf-8",
+    )
+
+    with TestClient(create_app()) as client:
+        assert client.get("/api/v1/runs").json()[0]["retention_target_pct"] == 97.6
+        with patch("prunequest.studio.workers.job_manager.threading.Thread"):
+            job = manager.start_job({"model_id": "test/model", "retain": 0.94})
+        active = client.get("/api/v1/optimization/active").json()
+        assert active["job"]["run_id"] == job.run_id
+        assert active["job"]["retention_target_pct"] == 94

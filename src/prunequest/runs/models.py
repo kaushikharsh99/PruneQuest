@@ -19,6 +19,7 @@ class RunSummary:
     created_at: str
     resumable: bool
     run_dir: str
+    retention_target_pct: Optional[float] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

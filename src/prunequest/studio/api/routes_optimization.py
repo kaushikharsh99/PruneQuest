@@ -98,6 +98,7 @@ def get_active_optimization():
             "status": job.status,
             "model_id": job.request_params.get("model_id"),
             "benchmark": job.request_params.get("benchmark"),
+            "retention_target_pct": float(job.request_params.get("retain", 0.99)) * 100,
             "created_at": job.created_at,
             "started_at": job.started_at,
             "progress": job.progress,

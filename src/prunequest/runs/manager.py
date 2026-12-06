@@ -372,6 +372,8 @@ class RunManager:
         best_ckpt = data.get("checkpoint_directory") or res.get("best_checkpoint")
         created_at = data.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(dir_path)))
         resumable = data.get("resumable", status in ("running", "interrupted"))
+        target = data.get("retention_target")
+        target_pct = target * 100 if isinstance(target, (float, int)) else res.get("retention_target_pct")
 
         return RunSummary(
             run_id=run_id,
@@ -385,4 +387,5 @@ class RunManager:
             created_at=created_at,
             resumable=resumable,
             run_dir=os.path.abspath(dir_path),
+            retention_target_pct=target_pct,
         )

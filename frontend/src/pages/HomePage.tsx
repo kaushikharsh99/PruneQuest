@@ -1,12 +1,12 @@
 import React from 'react';
 import { Sparkles, ArrowRight, HardDrive, CheckCircle2, Zap, ShieldCheck } from 'lucide-react';
-import { SystemInfo, RunSummaryItem } from '../types';
+import { ActiveOptimization, SystemInfo, RunSummaryItem } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface HomePageProps {
   systemInfo?: SystemInfo;
   recentRuns: RunSummaryItem[];
-  activeJob: any;
+  activeJob: ActiveOptimization;
   onNavigate: (tab: string, runId?: string) => void;
 }
 
@@ -16,6 +16,9 @@ export const HomePage: React.FC<HomePageProps> = ({
   activeJob,
   onNavigate,
 }) => {
+  const retentionTarget = activeJob.active
+    ? activeJob.job.retention_target_pct
+    : recentRuns[0]?.retention_target_pct;
   const completedRuns = recentRuns.filter((r) => r.status === 'completed');
   const bestComp = completedRuns.reduce(
     (max, r) => (r.compression_pct > max ? r.compression_pct : max),
@@ -110,8 +113,12 @@ export const HomePage: React.FC<HomePageProps> = ({
             <span>Target Retention</span>
             <ShieldCheck className="w-4 h-4 text-sage-600" />
           </div>
-          <div className="text-3xl font-extrabold text-stone-900">≥ 99.0%</div>
-          <p className="text-xs text-stone-500 mt-1">Strict quality constraint</p>
+          <div className="text-3xl font-extrabold text-stone-900">
+            {retentionTarget == null ? '—' : `≥ ${retentionTarget.toFixed(1)}%`}
+          </div>
+          <p className="text-xs text-stone-500 mt-1">
+            {retentionTarget == null ? 'Set when starting a run' : activeJob.active ? 'Active run' : 'Most recent run'}
+          </p>
         </div>
 
         <div className="bg-white border border-surface-border rounded-xl p-5 shadow-sm">

@@ -1,4 +1,5 @@
 import {
+  ActiveOptimization,
   SystemInfo,
   ModelInspectResult,
   BenchmarkInfo,
@@ -94,7 +95,7 @@ export async function startOptimization(params: StartOptimizationRequest): Promi
   return res.json();
 }
 
-export async function fetchActiveOptimization(): Promise<{ active: boolean; job: any }> {
+export async function fetchActiveOptimization(): Promise<ActiveOptimization> {
   const res = await fetch(`${BASE_URL}/optimization/active`);
   if (!res.ok) throw new Error('Failed to check active optimization');
   return res.json();

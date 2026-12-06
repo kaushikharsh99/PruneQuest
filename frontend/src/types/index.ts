@@ -90,6 +90,10 @@ export interface StartOptimizationRequest {
   max_iterations?: number;
 }
 
+export type ActiveOptimization =
+  | { active: false; job: null }
+  | { active: true; job: { run_id: string; model_id: string; benchmark: string; retention_target_pct: number } };
+
 export interface RunSummaryItem {
   run_id: string;
   model_id: string;
@@ -98,6 +102,7 @@ export interface RunSummaryItem {
   status: string;
   compression_pct: number;
   accuracy_retention_pct: number;
+  retention_target_pct?: number | null;
   best_checkpoint?: string;
   created_at: string;
   resumable: boolean;

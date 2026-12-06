@@ -5,7 +5,7 @@ import { NewOptimizationPage } from './pages/NewOptimizationPage';
 import { RunningPage } from './pages/RunningPage';
 import { ResultsPage } from './pages/ResultsPage';
 import { LibraryPage } from './pages/LibraryPage';
-import { SystemInfo, RunSummaryItem } from './types';
+import { ActiveOptimization, SystemInfo, RunSummaryItem } from './types';
 import { fetchSystemInfo, fetchRuns, fetchActiveOptimization } from './services/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -16,7 +16,7 @@ export const App: React.FC = () => {
 
   const [systemInfo, setSystemInfo] = useState<SystemInfo | undefined>(undefined);
   const [recentRuns, setRecentRuns] = useState<RunSummaryItem[]>([]);
-  const [activeJob, setActiveJob] = useState<{ active: boolean; job: any }>({
+  const [activeJob, setActiveJob] = useState<ActiveOptimization>({
     active: false,
     job: null,
   });
@@ -26,7 +26,7 @@ export const App: React.FC = () => {
       const [sys, runs, active] = await Promise.all([
         fetchSystemInfo().catch(() => undefined),
         fetchRuns(undefined, undefined).catch(() => []),
-        fetchActiveOptimization().catch(() => ({ active: false, job: null })),
+        fetchActiveOptimization().catch((): ActiveOptimization => ({ active: false, job: null })),
       ]);
       if (sys) setSystemInfo(sys);
       setRecentRuns(runs);
