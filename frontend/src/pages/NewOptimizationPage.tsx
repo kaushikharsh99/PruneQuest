@@ -317,17 +317,25 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           </div>
 
           {benchmarkSource === 'native' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <legend className="sr-only">Catalog benchmark</legend>
               {benchmarks.map((b) => (
-                <div
+                <label
                   key={b.name}
-                  onClick={() => setSelectedBenchmark(b.name)}
-                  className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                  className={`block p-3.5 rounded-xl border cursor-pointer transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
                     selectedBenchmark === b.name
                       ? 'border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
                       : 'border-surface-border bg-surface-50 hover:bg-surface-100'
                   }`}
                 >
+                  <input
+                    type="radio"
+                    name="benchmark"
+                    value={b.name}
+                    checked={selectedBenchmark === b.name}
+                    onChange={() => setSelectedBenchmark(b.name)}
+                    className="sr-only"
+                  />
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-stone-900 text-sm">{b.name}</span>
                     {b.recommended && (
@@ -337,9 +345,9 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                     )}
                   </div>
                   <p className="text-xs text-stone-500 mt-1 line-clamp-2">{b.description}</p>
-                </div>
+                </label>
               ))}
-            </div>
+            </fieldset>
           ) : (
             <div className="space-y-3 p-4 rounded-xl border border-surface-border bg-surface-50">
               <div>
@@ -412,10 +420,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
         </div>
 
         {/* Step 4: Optimization Preset */}
-        <div className="space-y-3">
-          <label className="block text-sm font-bold text-stone-900">
+        <fieldset className="space-y-3">
+          <legend className="block text-sm font-bold text-stone-900">
             4. Compute & Search Budget Preset
-          </label>
+          </legend>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
               {
@@ -434,21 +442,28 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 desc: 'Deep multi-step search with large acceptance verification budgets.',
               },
             ].map((p) => (
-              <div
+              <label
                 key={p.id}
-                onClick={() => setPreset(p.id)}
-                className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                className={`block p-3.5 rounded-xl border cursor-pointer transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
                   preset === p.id
                     ? 'border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
                     : 'border-surface-border bg-surface-50 hover:bg-surface-100'
                 }`}
               >
+                <input
+                  type="radio"
+                  name="preset"
+                  value={p.id}
+                  checked={preset === p.id}
+                  onChange={() => setPreset(p.id)}
+                  className="sr-only"
+                />
                 <div className="font-semibold text-stone-900 text-sm">{p.name}</div>
                 <p className="text-xs text-stone-500 mt-1">{p.desc}</p>
-              </div>
+              </label>
             ))}
           </div>
-        </div>
+        </fieldset>
 
         {/* Step 5: Live Preflight Plan Card */}
         {preflightPlan && (
