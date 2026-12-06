@@ -13,11 +13,11 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import threading
-import time
 from typing import Dict, Any, List, Optional
 import uuid
 
 from prunequest.events.models import OptimizationEvent, EventCategory, EventPhase
+from prunequest.orchestrator.config_builder import AutoConfigBuilder
 from prunequest.orchestrator.optimizer import UnifiedOptimizer
 from prunequest.orchestrator.presets import OptimizationPreset
 from prunequest.orchestrator.strategy import PruningStrategy
@@ -234,11 +234,17 @@ class JobManager:
 
             job_id = f"job_{uuid.uuid4().hex[:8]}"
             events = []
+            output_dir = params.get("output_dir")
             if resume_run_id is None:
-                model_id = params.get("model_id", "model")
-                clean_model = model_id.split("/")[-1].lower().replace("-", "_").replace(".", "_")
-                timestamp = time.strftime("%Y%m%d_%H%M%S")
-                run_id = f"{clean_model}_{timestamp}"
+                if not output_dir:
+                    generated = AutoConfigBuilder.generate_run_dir(params.get("model_id", "model"))
+                    output_dir = os.path.join(self.runs_root, os.path.basename(generated))
+                    if os.path.exists(output_dir) or any(
+                        job.request_params["output_dir"] == output_dir for job in self._jobs.values()
+                    ):
+                        output_dir = f"{output_dir}_{job_id.removeprefix('job_')}"
+                output_dir = os.path.abspath(output_dir)
+                run_id = os.path.basename(output_dir)
             else:
                 run_id = resume_run_id
                 run_dir = Path(params["output_dir"]).resolve()
@@ -255,7 +261,6 @@ class JobManager:
                     pass  # The previous Studio job may have stopped before it made the run directory.
                 params = {**params, "resume": True}
 
-            output_dir = params.get("output_dir") or os.path.join(self.runs_root, run_id)
             params = {**params, "output_dir": os.path.abspath(output_dir)}
 
             job = StudioJob(

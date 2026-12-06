@@ -3,6 +3,7 @@ Tests for Studio JobManager: concurrency, cancellation, and execution lifecycle.
 """
 
 import json
+from pathlib import Path
 import threading
 import time
 from unittest.mock import patch
@@ -243,3 +244,42 @@ def test_interrupted_job_visible_with_replayed_events_after_restart(monkeypatch,
             deadline = time.monotonic() + 5
             while manager._active_job is not None and time.monotonic() < deadline:
                 time.sleep(0.01)
+
+
+def test_studio_start_reports_the_optimizers_output_id(monkeypatch, tmp_path):
+    monkeypatch.setattr(JobManager, "_instance", None)
+    manager = JobManager(str(tmp_path / "runs"))
+    output = tmp_path / "custom-result"
+
+    def optimize(**kwargs):
+        run_dir = Path(kwargs["output"])
+        assert run_dir == output
+        run_dir.mkdir()
+        run_id = run_dir.name
+        (run_dir / "manifest.json").write_text(
+            json.dumps({"run_id": run_id, "model_id": "test/model", "status": "completed"}),
+            encoding="utf-8",
+        )
+        result = completed_result(run_dir)
+        result.run_id = run_id
+        return result
+
+    with (
+        patch("prunequest.studio.workers.job_manager.UnifiedOptimizer.optimize", side_effect=optimize),
+        TestClient(create_app()) as client,
+    ):
+        response = client.post(
+            "/api/v1/optimization/start",
+            json={"model_id": "test/model", "output_dir": str(output) + "/"},
+        )
+        assert response.status_code == 200
+        job = manager.get_job(response.json()["job_id"])
+        assert job is not None
+        deadline = time.monotonic() + 5
+        while manager._active_job is not None and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert job.status == "completed"
+        assert job.result["run_id"] == job.run_id == response.json()["run_id"] == output.name
+        assert manager.get_job(output.name) is job
+        assert client.get(f"/api/v1/runs/{output.name}").json()["run_id"] == output.name
