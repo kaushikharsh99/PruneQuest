@@ -38,7 +38,6 @@ def preflight_check(req: OptimizationPreflightRequest):
             calibration_dataset=req.calibration_dataset,
         )
 
-        disk_sufficient = plan.free_disk_gb >= plan.disk_needed_gb
         return OptimizationPreflightResponse(
             valid=True,
             model_id=plan.model_id,
@@ -54,7 +53,7 @@ def preflight_check(req: OptimizationPreflightRequest):
             batch_size=32,
             disk_space_available_gb=plan.free_disk_gb,
             disk_space_required_gb=plan.disk_needed_gb,
-            disk_sufficient=disk_sufficient,
+            disk_sufficient=plan.disk_sufficient,
             warnings=plan.warnings,
             errors=[],
         )

@@ -47,6 +47,10 @@ class PreflightPlan:
     dataset_scorer: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
 
+    @property
+    def disk_sufficient(self) -> bool:
+        return self.free_disk_gb >= self.disk_needed_gb
+
 
 class PreflightChecker:
     """
@@ -77,7 +81,7 @@ class PreflightChecker:
 
         preset_cfg = get_preset_config(preset)
         resolved_strat, reason, report = StrategyResolver.resolve(model_id, strategy)
-        hw = HardwareInspector.inspect()
+        hw = HardwareInspector.inspect(output_dir)
         resolved_device = HardwareInspector.resolve_device(device)
 
         # Inspect dataset if provided

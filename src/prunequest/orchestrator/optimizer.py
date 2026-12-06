@@ -170,6 +170,12 @@ class UnifiedOptimizer:
                     print(json.dumps(res.to_dict(), indent=2))
                 return res
 
+            if not plan.disk_sufficient:
+                raise ValueError(
+                    f"Insufficient disk space for '{plan.output_dir}': "
+                    f"{plan.free_disk_gb:.2f} GB available, {plan.disk_needed_gb:.2f} GB required."
+                )
+
             # Step 2: Auto-Config Building
             cfg, resolved_strat, preset_cfg, resolved_dev, run_dir = AutoConfigBuilder.build(
                 model_id=model,

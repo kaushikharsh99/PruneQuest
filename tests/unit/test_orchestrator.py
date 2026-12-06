@@ -384,3 +384,39 @@ def test_resume_uses_saved_configuration_and_original_run_id(
     assert events[1]["event_type"] == "run_resumed"
     assert [event["sequence"] for event in events] == list(range(7, 7 + len(events)))
     assert {event["run_id"] for event in events} == {"original-run"}
+
+
+def test_optimizer_blocks_insufficient_disk_before_building_config(tmp_path):
+    output = tmp_path / "new-run"
+    plan = MagicMock(
+        disk_sufficient=False,
+        free_disk_gb=0.5,
+        disk_needed_gb=1.25,
+        output_dir=str(output),
+        strategy=PruningStrategy.JOINT,
+        parameter_count=1000,
+    )
+    with (
+        patch.object(PreflightChecker, "plan", return_value=plan),
+        patch.object(PreflightChecker, "render_plan"),
+        patch.object(AutoConfigBuilder, "build") as build,
+    ):
+        with pytest.raises(ValueError, match="0.50 GB available, 1.25 GB required"):
+            UnifiedOptimizer.optimize(model="synthetic/model", output=str(output))
+        result = UnifiedOptimizer.optimize(model="synthetic/model", output=str(output), dry_run=True)
+
+    assert result.status == "dry_run_completed"
+    build.assert_not_called()
+    assert not output.exists()
+
+
+def test_disk_space_inspection_checks_existing_output_ancestor(tmp_path):
+    output = tmp_path / "new-runs" / "new-run"
+    with patch(
+        "prunequest.orchestrator.hardware.shutil.disk_usage",
+        return_value=MagicMock(free=3 * 1024**3),
+    ) as disk_usage:
+        hardware = HardwareInspector.inspect(str(output))
+
+    disk_usage.assert_called_once_with(tmp_path)
+    assert hardware.free_disk_gb == 3

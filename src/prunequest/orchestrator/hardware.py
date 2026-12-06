@@ -4,6 +4,7 @@ Hardware inspection, memory estimation, and auto-device selection for PruneQuest
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import shutil
 from typing import Optional
 import torch
@@ -63,8 +64,10 @@ class HardwareInspector:
                 pass
 
         # Disk space
-        check_path = target_dir if os.path.exists(target_dir) else "."
-        total_disk, used_disk, free_disk = shutil.disk_usage(check_path)
+        check_path = Path(target_dir).resolve()
+        while not check_path.exists():
+            check_path = check_path.parent
+        free_disk = shutil.disk_usage(check_path).free
         free_disk_gb = round(free_disk / (1024**3), 2)
 
         # Device recommendation: CUDA if >= 2.0GB VRAM available, else CPU
