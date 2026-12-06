@@ -60,3 +60,33 @@ def test_sensitive_data_sanitization():
     assert cleaned["user_api_key"] == "[REDACTED]"
     assert cleaned["nested"]["access_token"] == "[REDACTED]"
     assert cleaned["nested"]["samples"] == 100
+
+
+@pytest.mark.parametrize(
+    ("configured", "authority"),
+    [
+        ("127.0.0.1", "127.0.0.1:8765"),
+        ("::1", "[::1]:8765"),
+        ("[::1]", "[0:0:0:0:0:0:0:1]"),
+        ("localhost", "LOCALHOST:8765"),
+    ],
+)
+def test_allowed_http_authority_for_host_and_origin(configured, authority):
+    with TestClient(create_app(allowed_hosts={configured})) as client:
+        response = client.get("/api/v1/health", headers={"Host": authority})
+        assert response.status_code == 200
+        # An empty request reaches request validation only after passing middleware.
+        response = client.post(
+            "/api/v1/models/inspect",
+            headers={"Host": authority, "Origin": f"http://{authority}"},
+            json={},
+        )
+        assert response.status_code == 422
+
+
+def test_rejects_invalid_port_in_host_and_origin():
+    with TestClient(create_app()) as client:
+        assert client.get("/api/v1/health", headers={"Host": "[::1]:70000"}).status_code == 403
+        assert client.post(
+            "/api/v1/models/inspect", headers={"Origin": "http://[::1]:70000"}, json={}
+        ).status_code == 403
