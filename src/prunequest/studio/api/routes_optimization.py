@@ -36,6 +36,8 @@ def preflight_check(req: OptimizationPreflightRequest):
             target_column=req.target_column,
             metric=req.metric,
             calibration_dataset=req.calibration_dataset,
+            max_iterations=req.max_iterations,
+            batch_size=req.batch_size,
         )
 
         return OptimizationPreflightResponse(
@@ -49,8 +51,8 @@ def preflight_check(req: OptimizationPreflightRequest):
             hardware_memory_gb=plan.free_vram_gb,
             preset=plan.preset.value,
             target_retention=plan.retention,
-            max_iterations=plan.acceptance_samples,
-            batch_size=32,
+            max_iterations=plan.max_iterations,
+            batch_size=plan.batch_size,
             disk_space_available_gb=plan.free_disk_gb,
             disk_space_required_gb=plan.disk_needed_gb,
             disk_sufficient=plan.disk_sufficient,

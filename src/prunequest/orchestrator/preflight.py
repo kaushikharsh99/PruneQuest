@@ -12,6 +12,7 @@ from rich.panel import Panel
 
 from prunequest.orchestrator.strategy import StrategyResolver, PruningStrategy
 from prunequest.orchestrator.presets import OptimizationPreset, get_preset_config
+from prunequest.orchestrator.config_builder import AutoConfigBuilder
 from prunequest.orchestrator.hardware import HardwareInspector
 from prunequest.orchestrator.model_size import count_model_parameters
 
@@ -41,6 +42,8 @@ class PreflightPlan:
     calibration_samples: int
     screening_samples: int
     acceptance_samples: int
+    max_iterations: int
+    batch_size: int
     dataset: Optional[str] = None
     dataset_format: Optional[str] = None
     dataset_task_type: Optional[str] = None
@@ -73,6 +76,8 @@ class PreflightChecker:
         target_column: Optional[str] = None,
         metric: Optional[str] = None,
         calibration_dataset: Optional[str] = None,
+        max_iterations: Optional[int] = None,
+        batch_size: Optional[int] = None,
     ) -> PreflightPlan:
         if isinstance(strategy, str):
             strategy = PruningStrategy(strategy.lower())
@@ -81,6 +86,9 @@ class PreflightChecker:
 
         preset_cfg = get_preset_config(preset)
         resolved_strat, reason, report = StrategyResolver.resolve(model_id, strategy)
+        search_limit, evaluation_batch_size = AutoConfigBuilder.search_limits(
+            resolved_strat, preset_cfg, max_iterations, batch_size
+        )
         hw = HardwareInspector.inspect(output_dir)
         resolved_device = HardwareInspector.resolve_device(device)
 
@@ -89,6 +97,10 @@ class PreflightChecker:
         dataset_task = None
         dataset_scorer = None
         warnings: List[str] = []
+        if resolved_strat == PruningStrategy.FLAP and max_iterations is not None:
+            warnings.append("FLAP uses the preset candidate evaluation limit and ignores max iterations.")
+        if resolved_strat == PruningStrategy.BLOCK and batch_size not in (None, 1):
+            warnings.append("Block evaluation uses batch size 1.")
 
         if dataset:
             from prunequest.datasets.inspector import DatasetInspector
@@ -157,6 +169,8 @@ class PreflightChecker:
             calibration_samples=preset_cfg.calibration_samples,
             screening_samples=preset_cfg.screening_samples,
             acceptance_samples=preset_cfg.acceptance_samples,
+            max_iterations=search_limit,
+            batch_size=evaluation_batch_size,
             dataset=dataset,
             dataset_format=dataset_fmt,
             dataset_task_type=dataset_task,

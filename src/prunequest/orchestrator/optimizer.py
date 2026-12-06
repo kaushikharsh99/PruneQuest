@@ -144,6 +144,8 @@ class UnifiedOptimizer:
                 target_column=target_column,
                 metric=metric,
                 calibration_dataset=calibration_dataset,
+                max_iterations=max_iterations,
+                batch_size=batch_size,
             )
 
             if dry_run:

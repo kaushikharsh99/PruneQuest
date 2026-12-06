@@ -65,8 +65,8 @@ class OptimizationPreflightRequest(BaseModel):
     strategy: str = "auto"
     device: str = "auto"
     output_dir: Optional[str] = None
-    batch_size: Optional[int] = None
-    max_iterations: Optional[int] = None
+    batch_size: Optional[int] = Field(default=None, gt=0)
+    max_iterations: Optional[int] = Field(default=None, gt=0)
     calibration_dataset: Optional[str] = None
 
 
@@ -102,8 +102,8 @@ class StartOptimizationRequest(BaseModel):
     strategy: str = "auto"
     device: str = "auto"
     output_dir: Optional[str] = None
-    batch_size: Optional[int] = None
-    max_iterations: Optional[int] = None
+    batch_size: Optional[int] = Field(default=None, gt=0)
+    max_iterations: Optional[int] = Field(default=None, gt=0)
     calibration_dataset: Optional[str] = None
 
 

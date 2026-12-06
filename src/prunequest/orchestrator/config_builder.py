@@ -56,6 +56,18 @@ class AutoConfigBuilder:
             return FLAPConfig.model_validate(data), PruningStrategy.FLAP
         raise ValueError(f"'{path}' does not identify a saved pruning strategy.")
 
+    @staticmethod
+    def search_limits(
+        strategy: PruningStrategy,
+        preset: PresetConfig,
+        max_iterations: Optional[int],
+        batch_size: Optional[int],
+    ) -> tuple[int, int]:
+        """Return the strategy's search limit and evaluation batch size for a new run."""
+        if strategy == PruningStrategy.FLAP:
+            return preset.max_candidate_evaluations, batch_size or 1
+        return max_iterations or preset.max_iterations, 1 if strategy == PruningStrategy.BLOCK else (batch_size or 1)
+
     @classmethod
     def build(
         cls,
@@ -126,6 +138,7 @@ class AutoConfigBuilder:
         if isinstance(strategy, str):
             strategy = PruningStrategy(strategy.lower())
         resolved_strategy, reason, inspection = StrategyResolver.resolve(model_id, strategy)
+        search_limit, evaluation_batch_size = cls.search_limits(resolved_strategy, preset_cfg, max_iterations, batch_size)
 
         # Build strategy-specific configuration
         if resolved_strategy == PruningStrategy.JOINT:
@@ -147,7 +160,7 @@ class AutoConfigBuilder:
                     ),
                     pruning=JointPruningConfig(
                         retention=retain,
-                        max_iterations=max_iterations or preset_cfg.max_iterations,
+                        max_iterations=search_limit,
                         initial_flap_ratio=preset_cfg.initial_flap_ratio,
                         minimum_flap_ratio=preset_cfg.minimum_flap_ratio,
                         screening_loss_factor=preset_cfg.screening_loss_factor,
@@ -155,7 +168,7 @@ class AutoConfigBuilder:
                     ),
                     evaluation=EvaluationConfig(
                         benchmark=effective_benchmark,
-                        batch_size=batch_size or 1,
+                        batch_size=evaluation_batch_size,
                     ),
                     output_dir=resolved_output,
                     reports_dir=os.path.join(resolved_output, "reports"),
@@ -188,13 +201,13 @@ class AutoConfigBuilder:
                     ),
                     pruning=FLAPPruningConfig(
                         retention=retain,
-                        max_candidate_evaluations=preset_cfg.max_candidate_evaluations,
+                        max_candidate_evaluations=search_limit,
                         initial_step_ratio=preset_cfg.initial_flap_ratio,
                         minimum_step_ratio=preset_cfg.minimum_flap_ratio,
                     ),
                     evaluation=EvaluationConfig(
                         benchmark=effective_benchmark,
-                        batch_size=batch_size or 1,
+                        batch_size=evaluation_batch_size,
                         screening_loss_factor=preset_cfg.screening_loss_factor,
                     ),
                     output_dir=resolved_output,
@@ -224,7 +237,7 @@ class AutoConfigBuilder:
                     ),
                     pruning=BlockPruningConfig(
                         retain=retain,
-                        max_iterations=max_iterations or preset_cfg.max_iterations,
+                        max_iterations=search_limit,
                         max_candidates=preset_cfg.max_candidate_evaluations,
                         time_budget_sec=preset_cfg.time_budget_sec,
                     ),

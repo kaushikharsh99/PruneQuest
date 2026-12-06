@@ -144,3 +144,28 @@ def test_preflight_weight_estimate_includes_embeddings_and_output_head(tmp_path)
     assert data["architecture"] == "llama"
     assert data["weights_gb"] == round(parameters * 2 / 1024**3, 2)
     assert data["estimated_peak_memory_gb"] >= data["weights_gb"]
+
+
+def test_preflight_reports_effective_search_limits(tmp_path):
+    LlamaConfig(
+        hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, vocab_size=80,
+    ).save_pretrained(tmp_path)
+
+    with TestClient(create_app()) as client:
+        for strategy, overrides, expected in [
+            ("joint", {}, (2, 1)),
+            ("joint", {"max_iterations": 7, "batch_size": 3}, (7, 3)),
+            ("flap", {"max_iterations": 7, "batch_size": 3}, (4, 3)),
+            ("block", {"max_iterations": 7, "batch_size": 3}, (7, 1)),
+        ]:
+            response = client.post("/api/v1/optimization/preflight", json={
+                "model_id": str(tmp_path),
+                "strategy": strategy,
+                "preset": "quick",
+                "device": "cpu",
+                **overrides,
+            })
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert (body["max_iterations"], body["batch_size"]) == expected
