@@ -65,6 +65,7 @@ export const App: React.FC = () => {
   };
 
   const runningRunId = activeRunId || recentRuns[0]?.run_id || 'demo_run';
+  const resultsRunId = selectedResultRunId || recentRuns[0]?.run_id || 'demo_run';
 
   return (
     <div className="min-h-screen bg-surface-50 text-stone-800 flex flex-col font-sans selection:bg-sage-200">
@@ -103,7 +104,8 @@ export const App: React.FC = () => {
 
           {currentTab === 'results' && (
             <ResultsPage
-              runId={selectedResultRunId || recentRuns[0]?.run_id || 'demo_run'}
+              key={resultsRunId}
+              runId={resultsRunId}
               onNavigate={handleNavigate}
             />
           )}

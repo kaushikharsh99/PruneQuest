@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -24,22 +24,31 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
   const [copiedPath, setCopiedPath] = useState<boolean>(false);
   const [reportMarkdown, setReportMarkdown] = useState<string | null>(null);
   const [showMarkdownModal, setShowMarkdownModal] = useState<boolean>(false);
+  const pageSignal = useRef<AbortSignal | null>(null);
 
   useEffect(() => {
-    setLoading(true);
-    fetchRunDetails(runId)
+    const controller = new AbortController();
+    const { signal } = controller;
+    pageSignal.current = signal;
+
+    fetchRunDetails(runId, signal)
       .then((data) => {
-        setDetails(data);
-        setLoading(false);
+        if (!signal.aborted) setDetails(data);
       })
       .catch((err) => {
-        setError(err.message);
-        setLoading(false);
+        if (!signal.aborted) setError(err.message);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
       });
 
-    fetchRunReport(runId)
-      .then((data) => setReportMarkdown(data.summary_markdown))
+    fetchRunReport(runId, signal)
+      .then((data) => {
+        if (!signal.aborted) setReportMarkdown(data.summary_markdown);
+      })
       .catch(() => {});
+
+    return () => controller.abort();
   }, [runId]);
 
   const bestCheckpointPath = details?.best_checkpoint || `${details?.run_dir}/best`;
@@ -79,11 +88,12 @@ model = AutoModelForCausalLM.from_pretrained(
   };
 
   const handleResume = async () => {
+    const signal = pageSignal.current;
     try {
       const res = await resumeRun(runId);
-      onNavigate('running', res.run_id);
+      if (!signal?.aborted) onNavigate('running', res.run_id);
     } catch (e: any) {
-      alert(`Could not resume: ${e.message}`);
+      if (!signal?.aborted) alert(`Could not resume: ${e.message}`);
     }
   };
 

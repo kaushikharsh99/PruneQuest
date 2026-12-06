@@ -109,14 +109,14 @@ export async function fetchRuns(status?: string, model?: string): Promise<RunSum
   return res.json();
 }
 
-export async function fetchRunDetails(runId: string): Promise<RunDetailItem> {
-  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}`);
+export async function fetchRunDetails(runId: string, signal?: AbortSignal): Promise<RunDetailItem> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}`, { signal });
   if (!res.ok) throw new Error(`Failed to load details for run '${runId}'`);
   return res.json();
 }
 
-export async function fetchRunReport(runId: string): Promise<{ summary_markdown: string }> {
-  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/report`);
+export async function fetchRunReport(runId: string, signal?: AbortSignal): Promise<{ summary_markdown: string }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/report`, { signal });
   if (!res.ok) throw new Error('Report not found for this run');
   return res.json();
 }
