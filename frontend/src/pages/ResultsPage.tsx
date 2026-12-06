@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -10,6 +10,8 @@ import {
 import { RunDetailItem } from '../types';
 import { fetchRunDetails, fetchRunReport, resumeRun } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
+
+const ReportMarkdown = React.lazy(() => import('../components/ReportMarkdown'));
 
 interface ResultsPageProps {
   runId: string;
@@ -281,9 +283,9 @@ model = AutoModelForCausalLM.from_pretrained(
             </button>
           </div>
           {showMarkdownModal && (
-            <div className="bg-surface-50 border border-surface-border rounded-xl p-5 text-xs text-stone-800 font-mono whitespace-pre-wrap max-h-96 overflow-y-auto">
-              {reportMarkdown}
-            </div>
+            <Suspense fallback={<p className="text-xs text-stone-500">Loading report preview…</p>}>
+              <ReportMarkdown source={reportMarkdown} />
+            </Suspense>
           )}
         </div>
       )}
