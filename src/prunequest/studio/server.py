@@ -6,13 +6,13 @@ with SPA fallback routing.
 
 import os
 from typing import Optional, Set
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from prunequest import __version__
 from prunequest.studio.api import api_router
-from prunequest.studio.security import SecurityHeadersMiddleware
+from prunequest.studio.security import SecurityHeadersMiddleware, validate_safe_path
 
 DEFAULT_STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
@@ -116,13 +116,18 @@ def create_app(
             return None
 
         # Check if requesting a specific static file (e.g. favicon, logo)
-        target_file = os.path.join(resolved_static, full_path)
-        if full_path and os.path.isfile(target_file):
-            return FileResponse(target_file)
+        try:
+            if full_path:
+                target_file = validate_safe_path(os.path.join(resolved_static, full_path), resolved_static)
+                if os.path.isfile(target_file):
+                    return FileResponse(target_file)
 
-        # Serve index.html if it exists
-        if os.path.exists(index_file):
-            return FileResponse(index_file)
+            # Serve index.html if it exists
+            safe_index_file = validate_safe_path(index_file, resolved_static)
+            if os.path.isfile(safe_index_file):
+                return FileResponse(safe_index_file)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=404, detail="Static file not found.") from exc
 
         # Serve fallback HTML
         return HTMLResponse(content=FALLBACK_HTML, status_code=200)

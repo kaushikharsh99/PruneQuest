@@ -37,14 +37,29 @@ def test_cross_origin_mutating_request_blocked():
     assert "Forbidden" in res.json()["error"]
 
 
-def test_safe_path_validation():
-    # Valid relative/absolute path within base
-    valid = validate_safe_path("runs/my_run", base_dir="runs")
-    assert "runs/my_run" in valid
+def test_safe_path_validation(tmp_path):
+    root = tmp_path / "runs"
+    child = root / "my-run"
+    assert validate_safe_path(str(root), str(root)) == str(root)
+    assert validate_safe_path(str(child), str(root)) == str(child)
 
-    # Traversal escaping base directory must raise ValueError
-    with pytest.raises(ValueError):
-        validate_safe_path("runs/../../etc/passwd", base_dir="runs")
+    for outside in (tmp_path / "runs-other", tmp_path / "other"):
+        with pytest.raises(ValueError, match="escapes authorized base"):
+            validate_safe_path(str(outside), str(root))
+
+
+def test_safe_path_resolves_symlinks_before_checking_ancestry(tmp_path):
+    root = tmp_path / "runs"
+    root.mkdir()
+    outside = tmp_path / "other"
+    outside.mkdir()
+    alias = root / "alias"
+    try:
+        alias.symlink_to(outside, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("Directory symlinks are unavailable")
+    with pytest.raises(ValueError, match="escapes authorized base"):
+        validate_safe_path(str(alias / "record.json"), str(root))
 
 
 def test_sensitive_data_sanitization():
