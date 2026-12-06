@@ -3,6 +3,7 @@ Statistical metrics, confidence intervals, and hardware memory helpers.
 """
 
 import math
+from statistics import NormalDist
 from typing import Dict, Any, Tuple
 import gc
 import torch
@@ -12,15 +13,13 @@ def wilson_score_interval(successes: int, total: int, confidence: float = 0.95) 
     """
     Compute the Wilson score confidence interval for a binomial proportion.
     """
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be strictly between 0 and 1")
     if total <= 0:
         return 0.0, 0.0
 
-    z_dict = {
-        0.90: 1.644853,
-        0.95: 1.959964,
-        0.99: 2.575829,
-    }
-    z = z_dict.get(confidence, 1.959964)
+    # Use the lower tail so confidence values near 1 do not round the quantile to 1.
+    z = -NormalDist().inv_cdf((1 - confidence) / 2)
 
     p_hat = successes / total
     z2 = z * z
