@@ -73,6 +73,9 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
       };
 
       es.addEventListener('end', () => {
+        // A server-sent end marks the run's stream as finished. Closing the
+        // source here prevents EventSource from reconnecting after EOF.
+        es.close();
         if (active) {
           setConnected(false);
           loadDetails();
