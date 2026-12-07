@@ -1,5 +1,5 @@
-import React from 'react';
-import { Sparkles, Library, Activity, Cpu } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Sparkles, Library, Activity, Cpu, Menu, X } from 'lucide-react';
 import { SystemInfo } from '../types';
 
 interface NavbarProps {
@@ -17,13 +17,33 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeRunId,
   systemInfo,
 }) => {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+
+  const selectMobileTab = (tab: string) => {
+    onSelectTab(tab);
+    setMobileMenuOpen(false);
+    mobileMenuButtonRef.current?.focus();
+  };
+
   return (
-    <header className="sticky top-0 z-40 bg-surface-50/90 backdrop-blur-md border-b border-surface-border">
+    <header
+      className="sticky top-0 z-40 bg-surface-50/90 backdrop-blur-md border-b border-surface-border"
+      onKeyDown={(event) => {
+        if (mobileMenuOpen && event.key === 'Escape') {
+          setMobileMenuOpen(false);
+          mobileMenuButtonRef.current?.focus();
+        }
+      }}
+    >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         {/* Brand */}
         <div className="flex items-center gap-8">
           <button
-            onClick={() => onSelectTab('home')}
+            onClick={() => {
+              onSelectTab('home');
+              setMobileMenuOpen(false);
+            }}
             className="flex items-center gap-2.5 group text-left"
           >
             <div className="w-8 h-8 rounded-lg bg-sage-700 flex items-center justify-center text-white font-bold text-sm shadow-sm group-hover:bg-sage-800 transition-colors">
@@ -40,7 +60,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Navigation Links */}
-          <nav className="hidden md:flex items-center gap-1">
+          <nav aria-label="Main navigation" className="hidden md:flex items-center gap-1">
             <button
               onClick={() => onSelectTab('home')}
               className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
@@ -104,8 +124,74 @@ export const Navbar: React.FC<NavbarProps> = ({
               )}
             </div>
           )}
+
+          <button
+            ref={mobileMenuButtonRef}
+            type="button"
+            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-navigation"
+            onClick={() => setMobileMenuOpen((open) => !open)}
+            className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg text-stone-700 hover:bg-surface-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sage-700"
+          >
+            {mobileMenuOpen ? (
+              <X className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            )}
+          </button>
         </div>
       </div>
+
+      <nav
+        id="mobile-navigation"
+        aria-label="Mobile navigation"
+        hidden={!mobileMenuOpen}
+        className="md:hidden border-t border-surface-border px-4 py-2"
+      >
+        {mobileMenuOpen && (
+          <div className="mx-auto flex max-w-7xl flex-col gap-1">
+            <button
+              type="button"
+              aria-current={currentTab === 'home' ? 'page' : undefined}
+              onClick={() => selectMobileTab('home')}
+              className={`w-full rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
+                currentTab === 'home'
+                  ? 'bg-surface-200 text-stone-900'
+                  : 'text-stone-600 hover:bg-surface-100 hover:text-stone-900'
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              aria-current={currentTab === 'new' ? 'page' : undefined}
+              onClick={() => selectMobileTab('new')}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
+                currentTab === 'new'
+                  ? 'bg-surface-200 text-stone-900'
+                  : 'text-stone-600 hover:bg-surface-100 hover:text-stone-900'
+              }`}
+            >
+              <Sparkles className="h-4 w-4 text-sage-600" aria-hidden="true" />
+              New Optimization
+            </button>
+            <button
+              type="button"
+              aria-current={currentTab === 'library' ? 'page' : undefined}
+              onClick={() => selectMobileTab('library')}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
+                currentTab === 'library'
+                  ? 'bg-surface-200 text-stone-900'
+                  : 'text-stone-600 hover:bg-surface-100 hover:text-stone-900'
+              }`}
+            >
+              <Library className="h-4 w-4 text-stone-500" aria-hidden="true" />
+              Library
+            </button>
+          </div>
+        )}
+      </nav>
     </header>
   );
 };
