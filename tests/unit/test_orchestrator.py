@@ -65,6 +65,55 @@ def test_hardware_inspector():
     assert mem_est["disk_needed_gb"] > 0.0
 
 
+def test_hardware_inspector_uses_selected_cuda_device(tmp_path):
+    gigabyte = 1024**3
+    with (
+        patch("prunequest.orchestrator.hardware.torch.cuda.is_available", return_value=True),
+        patch("prunequest.orchestrator.hardware.torch.cuda.device_count", return_value=2),
+        patch(
+            "prunequest.orchestrator.hardware.torch.cuda.get_device_name",
+            side_effect=lambda index: f"GPU {index}",
+        ) as get_device_name,
+        patch(
+            "prunequest.orchestrator.hardware.torch.cuda.mem_get_info",
+            side_effect=lambda index: ((index + 1) * gigabyte, (index + 2) * gigabyte),
+        ) as get_memory_info,
+    ):
+        report = HardwareInspector.inspect(str(tmp_path), device="cuda:1")
+        resolved = HardwareInspector.resolve_device("cuda:1")
+
+    assert resolved == "cuda:1"
+    assert report.device_name == "GPU 1"
+    assert report.free_vram_gb == 2.0
+    assert report.total_vram_gb == 3.0
+    get_device_name.assert_called_once_with(1)
+    get_memory_info.assert_called_once_with(1)
+
+
+def test_resolve_device_rejects_unavailable_cuda_index():
+    with (
+        patch("prunequest.orchestrator.hardware.torch.cuda.is_available", return_value=True),
+        patch("prunequest.orchestrator.hardware.torch.cuda.device_count", return_value=1),
+        pytest.raises(ValueError, match="only 1 CUDA device"),
+    ):
+        HardwareInspector.resolve_device("cuda:1")
+
+
+def test_hardware_inspection_for_cpu_does_not_query_cuda(tmp_path):
+    with (
+        patch("prunequest.orchestrator.hardware.torch.cuda.is_available", return_value=True),
+        patch("prunequest.orchestrator.hardware.torch.cuda.get_device_name") as get_device_name,
+        patch("prunequest.orchestrator.hardware.torch.cuda.mem_get_info") as get_memory_info,
+    ):
+        report = HardwareInspector.inspect(str(tmp_path), device="cpu")
+
+    assert report.device_name == "CPU"
+    assert report.free_vram_gb == 0.0
+    assert report.recommended_device == "cpu"
+    get_device_name.assert_not_called()
+    get_memory_info.assert_not_called()
+
+
 def test_strategy_resolver():
     # Test Auto resolution for Qwen2 (decoder with SwiGLU support -> JOINT)
     strat, reason, insp = StrategyResolver.resolve("Qwen/Qwen2.5-0.5B-Instruct", PruningStrategy.AUTO)
@@ -190,17 +239,19 @@ def test_preflight_preserves_dataset_and_hardware_warnings():
         return_value=(PruningStrategy.JOINT, "test", report),
     ), patch(
         "prunequest.orchestrator.preflight.HardwareInspector.inspect", return_value=hw
-    ), patch(
-        "prunequest.orchestrator.preflight.HardwareInspector.resolve_device", return_value="cpu"
+    ) as inspect_hardware, patch(
+        "prunequest.orchestrator.preflight.HardwareInspector.resolve_device", return_value="cuda:1"
     ), patch(
         "prunequest.datasets.inspector.DatasetInspector.inspect", return_value=ds_report
     ):
         plan = PreflightChecker.plan(
             model_id="synthetic/model",
-            device="cpu",
+            device="cuda:1",
             dataset="custom.jsonl",
         )
 
+    inspect_hardware.assert_called_once_with("runs/preview", device="cuda:1")
+    assert plan.device == "cuda:1"
     assert "column 'answer' has 3 empty rows" in plan.warnings
     assert any("Free disk space" in w for w in plan.warnings)
 
