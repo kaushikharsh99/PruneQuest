@@ -2,12 +2,63 @@
 Tests for Studio SSE event streaming and replay.
 """
 
+import asyncio
+import threading
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from prunequest.orchestrator.optimizer import OptimizationResult
 from prunequest.studio.server import create_app
-from prunequest.studio.workers import JobManager
+from prunequest.studio.workers import JobManager, StudioJob
 from prunequest.events.models import OptimizationEvent, EventCategory, EventPhase
+
+
+def _event(run_id, sequence):
+    return OptimizationEvent.create(
+        run_id=run_id,
+        sequence=sequence,
+        event_type=EventCategory.RUN_STARTED,
+        phase=EventPhase.PREFLIGHT,
+        payload={"sequence": sequence},
+    )
+
+
+def test_worker_thread_delivers_events_to_the_owning_loop_in_debug_mode():
+    async def stream_events():
+        job = StudioJob("job_test", "run_test", "running", {})
+        queue = asyncio.Queue()
+        job.add_listener(queue)
+        events = [_event(job.run_id, sequence) for sequence in (1, 2)]
+        waiters = [asyncio.create_task(queue.get()) for _ in events]
+        await asyncio.sleep(0)
+
+        worker = threading.Thread(target=lambda: [job.add_event(event) for event in events])
+        worker.start()
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+
+        received = await asyncio.wait_for(asyncio.gather(*waiters), timeout=2)
+        assert received == events
+        job.remove_listener(queue)
+
+    asyncio.run(stream_events(), debug=True)
+
+
+def test_removed_listener_is_not_notified_after_its_loop_closes():
+    job = StudioJob("job_test", "run_test", "running", {})
+
+    async def add_and_remove_listener():
+        queue = asyncio.Queue()
+        job.add_listener(queue)
+        job.remove_listener(queue)
+        return queue
+
+    queue = asyncio.run(add_and_remove_listener(), debug=True)
+    worker = threading.Thread(target=job.add_event, args=(_event(job.run_id, 1),))
+    worker.start()
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert queue.empty()
 
 
 def test_sse_event_streaming_and_replay(monkeypatch, tmp_path):

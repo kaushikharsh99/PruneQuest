@@ -51,7 +51,7 @@ class StudioJob:
 
     def __post_init__(self):
         self._cancel_event = threading.Event()
-        self._listeners: List[asyncio.Queue] = []
+        self._listeners: List[tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = []
         self._lock = threading.Lock()
 
     def cancel(self) -> bool:
@@ -86,22 +86,32 @@ class StudioJob:
 
             progress_changed = self.progress != previous_progress
 
-        # Dispatch to async listeners if any
-        for q in list(self._listeners):
-            try:
-                q.put_nowait(event)
-            except Exception:
-                pass
+            for loop, queue in tuple(self._listeners):
+                if loop.is_closed():
+                    self._listeners.remove((loop, queue))
+                    continue
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, event)
+                except RuntimeError:
+                    if not loop.is_closed():
+                        raise
+                    self._listeners.remove((loop, queue))
+                    logger.debug("Skipping Studio event delivery to a closed listener loop.")
+
         return progress_changed
 
     def add_listener(self, queue: asyncio.Queue):
+        loop = asyncio.get_running_loop()
         with self._lock:
-            self._listeners.append(queue)
+            self._listeners.append((loop, queue))
 
     def remove_listener(self, queue: asyncio.Queue):
         with self._lock:
-            if queue in self._listeners:
-                self._listeners.remove(queue)
+            self._listeners = [
+                (loop, listener_queue)
+                for loop, listener_queue in self._listeners
+                if listener_queue is not queue
+            ]
 
 
 class JobManager:
