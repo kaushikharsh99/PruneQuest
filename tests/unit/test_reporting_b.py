@@ -80,6 +80,41 @@ def test_events_fallback_survives_a_malformed_line():
         assert "`cand_2`" in detailed_content
 
 
+def test_candidate_descriptions_cannot_split_report_table_rows():
+    # A description carrying both a pipe and a line break must stay inside one
+    # Markdown table cell instead of opening extra columns or splitting its row (#53).
+    with tempfile.TemporaryDirectory() as tmpdir:
+        run_dir = create_mock_run(tmpdir, "markdown_escape_run")
+        events_path = os.path.join(run_dir, "events.jsonl")
+        with open(events_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "event_type": "candidate_accepted",
+                "payload": {
+                    "candidate_index": 1,
+                    "params_after": 950000,
+                    "accuracy": 0.895,
+                    "action_type": "Prune MLP blocks | layers 2-4\nkeeping heads",
+                },
+            }) + "\n")
+
+        run_details = RunManager.get_run(run_dir)
+        reports = UnifiedReportGenerator.generate_all_reports(run_details)
+
+        with open(reports["detailed"], "r", encoding="utf-8") as f:
+            detailed = f.read()
+        row = next(line for line in detailed.splitlines() if "`cand_1`" in line)
+        # The pipe is escaped and the line break becomes <br>.
+        assert "Prune MLP blocks \\| layers 2-4<br>keeping heads" in row
+        # Ignoring the escaped pipe, the candidate row still holds exactly six columns.
+        cells = row.replace("\\|", "").split("|")
+        assert len(cells) == 8
+
+        # The CSV history keeps the original description text untouched.
+        with open(reports["history_csv"], "r", encoding="utf-8") as f:
+            csv_content = f.read()
+        assert "Prune MLP blocks | layers 2-4\nkeeping heads" in csv_content
+
+
 def test_offline_report_regeneration():
     with tempfile.TemporaryDirectory() as tmpdir:
         run_dir = create_mock_run(tmpdir, "report_regen_run", compression_pct=20.0, retention_pct=98.5)
