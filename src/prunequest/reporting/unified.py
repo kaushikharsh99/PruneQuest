@@ -82,11 +82,13 @@ class UnifiedReportGenerator:
         if not records:
             events_path = os.path.join(run_details.run_dir, "events.jsonl")
             if os.path.exists(events_path):
-                try:
-                    with open(events_path, "r", encoding="utf-8") as f:
-                        for line in f:
-                            if not line.strip():
-                                continue
+                with open(events_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if not line.strip():
+                            continue
+                        # Decode each line separately, like RunManager.get_run_logs,
+                        # so one malformed event cannot hide the valid events after it.
+                        try:
                             evt = json.loads(line)
                             if evt.get("event_type") in ("candidate_accepted", "candidate_rejected"):
                                 p = evt.get("payload", {})
@@ -100,8 +102,8 @@ class UnifiedReportGenerator:
                                     "rejection_reason": p.get("reason", ""),
                                     "checkpoint_path": p.get("checkpoint_path", ""),
                                 })
-                except Exception:
-                    pass
+                        except Exception:
+                            continue
 
         # Fallback single baseline & best if no detailed records
         if not records and run_details.original_parameters > 0:

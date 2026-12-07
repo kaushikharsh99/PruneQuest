@@ -5,6 +5,7 @@ and true non-dominated Pareto frontier computations.
 """
 
 import os
+import json
 import tempfile
 from prunequest.runs import RunManager
 from prunequest.reporting import UnifiedReportGenerator
@@ -37,6 +38,46 @@ def test_pareto_frontier_calculation():
     # Dominated points must not appear
     assert 0.940 not in accuracies
     assert 0.910 not in accuracies
+
+
+def test_events_fallback_survives_a_malformed_line():
+    # A malformed events.jsonl line between two valid candidate events must
+    # not hide the valid events that follow it (#50).
+    with tempfile.TemporaryDirectory() as tmpdir:
+        run_dir = create_mock_run(tmpdir, "malformed_events_run")
+        events_path = os.path.join(run_dir, "events.jsonl")
+
+        accepted = {
+            "event_type": "candidate_accepted",
+            "payload": {"candidate_index": 1, "params_after": 950000, "accuracy": 0.895},
+        }
+        rejected = {
+            "event_type": "candidate_rejected",
+            "payload": {
+                "candidate_index": 2,
+                "params_after": 900000,
+                "accuracy": 0.85,
+                "reason": "below retention target",
+            },
+        }
+        with open(events_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(accepted) + "\n")
+            f.write('{"event_type": "candidate_accepted", "payload": {truncated\n')
+            f.write(json.dumps(rejected) + "\n")
+
+        run_details = RunManager.get_run(run_dir)
+        records = UnifiedReportGenerator._extract_candidate_records(run_details)
+
+        # Both valid candidates stay visible; only the malformed line is skipped.
+        assert [r["iteration_id"] for r in records] == ["cand_1", "cand_2"]
+        assert [r["status"] for r in records] == ["accepted", "rejected"]
+
+        # Offline regeneration still completes with both candidates.
+        reports = UnifiedReportGenerator.generate_all_reports(run_details)
+        with open(reports["detailed"], "r", encoding="utf-8") as f:
+            detailed_content = f.read()
+        assert "`cand_1`" in detailed_content
+        assert "`cand_2`" in detailed_content
 
 
 def test_offline_report_regeneration():
