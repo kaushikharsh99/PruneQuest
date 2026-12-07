@@ -4,6 +4,7 @@ Handles dependency checking, port discovery, readiness polling,
 and automatic browser opening.
 """
 
+import json
 import os
 import socket
 import sys
@@ -14,6 +15,8 @@ from rich.console import Console
 from rich.panel import Panel
 
 console = Console()
+_RELOAD_STATIC_DIR_ENV = "PRUNEQUEST_STUDIO_RELOAD_STATIC_DIR"
+_RELOAD_ALLOWED_HOSTS_ENV = "PRUNEQUEST_STUDIO_RELOAD_ALLOWED_HOSTS"
 
 
 def check_studio_dependencies() -> bool:
@@ -52,6 +55,14 @@ def wait_for_server_ready(host: str, port: int, timeout: float = 10.0) -> bool:
         except (OSError, ConnectionRefusedError):
             time.sleep(0.1)
     return False
+
+
+def _create_reload_app():
+    from prunequest.studio.server import DEFAULT_STATIC_DIR, create_app
+
+    static_dir = os.environ.get(_RELOAD_STATIC_DIR_ENV, DEFAULT_STATIC_DIR)
+    allowed_hosts = set(json.loads(os.environ[_RELOAD_ALLOWED_HOSTS_ENV]))
+    return create_app(static_dir=static_dir, allowed_hosts=allowed_hosts)
 
 
 def launch_studio(
@@ -111,13 +122,39 @@ def launch_studio(
         threading.Thread(target=_open_browser_when_ready, daemon=True).start()
 
     # 5. Start Uvicorn Server
-    app = create_app(static_dir=resolved_static, allowed_hosts={host, "127.0.0.1", "localhost", "[::1]"})
+    allowed_hosts = {host, "127.0.0.1", "localhost", "[::1]"}
+    if reload:
+        env_keys = (_RELOAD_STATIC_DIR_ENV, _RELOAD_ALLOWED_HOSTS_ENV)
+        previous_env = {key: os.environ.get(key) for key in env_keys}
+        try:
+            os.environ[_RELOAD_STATIC_DIR_ENV] = resolved_static
+            os.environ[_RELOAD_ALLOWED_HOSTS_ENV] = json.dumps(sorted(allowed_hosts))
+            uvicorn.run(
+                "prunequest.studio.launcher:_create_reload_app",
+                host=host,
+                port=target_port,
+                log_level="info",
+                reload=True,
+                reload_dirs=[os.path.dirname(os.path.dirname(os.path.abspath(__file__)))],
+                factory=True,
+            )
+        except (KeyboardInterrupt, SystemExit):
+            console.print("\n[yellow]PruneQuest Studio server stopped.[/yellow]")
+        finally:
+            for key, value in previous_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        return
+
+    app = create_app(static_dir=resolved_static, allowed_hosts=allowed_hosts)
     config = uvicorn.Config(
         app=app,
         host=host,
         port=target_port,
         log_level="info",
-        reload=reload,
+        reload=False,
     )
     server = uvicorn.Server(config)
     try:
