@@ -43,7 +43,7 @@ def test_optimizer_retention_rejection(tmp_path):
                     with patch("prunequest.flap.pruning.manager.PruningStateManager.backup_mlp_weights"):
                         with patch("prunequest.flap.pruning.manager.PruningStateManager.restore_mlp_weights") as mock_restore:
                             with patch("prunequest.flap.evaluation.screening.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
-                                with patch("prunequest.flap.evaluation.gsm8k.GSM8KEvaluator.evaluate") as mock_eval:
+                                with patch.object(optimizer.benchmark, "evaluate") as mock_eval:
                                     # Screening passes
                                     mock_screen.return_value = EvaluationResult(total=1, correct=0, accuracy=0.0, loss=1.0, perplexity=2.7)
                                     # Baseline: 1.0; Candidate evaluation: 0.80 (below 0.99 retention)

@@ -163,7 +163,7 @@ def test_joint_optimizer_workflow(tmp_path):
     # Mock screening to pass and GSM8K to pass (Joint Accepted)
     with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
         mock_screen.return_value = type("ScreenRes", (), {"loss": 1.05})()
-        with patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate") as mock_eval:
+        with patch.object(optimizer.benchmark, "evaluate") as mock_eval:
             mock_eval.return_value = type("EvalRes", (), {"accuracy": 0.80, "total_time_sec": 1.0})()
             with patch("prunequest.sweep.optimizer.CheckpointExporter.export"):
                 with patch("prunequest.sweep.optimizer.CheckpointValidator.validate", return_value=(True, "OK")):
@@ -220,7 +220,7 @@ def test_joint_optimizer_block_failure_lock_and_cumulative_flap(tmp_path):
 
     with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
         mock_screen.return_value = type("ScreenRes", (), {"loss": 1.05})()
-        with patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate", side_effect=mock_eval_fn):
+        with patch.object(optimizer.benchmark, "evaluate", side_effect=mock_eval_fn):
             with patch("prunequest.sweep.optimizer.CheckpointExporter.export"):
                 with patch("prunequest.sweep.optimizer.CheckpointValidator.validate", return_value=(True, "OK")):
                     summary = optimizer.optimize(max_iterations=2)
@@ -325,7 +325,7 @@ def test_joint_optimizer_resume(tmp_path):
     with patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=dummy_reloaded_model):
         with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
             mock_screen.return_value = type("ScreenRes", (), {"loss": 1.05})()
-            with patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate") as mock_eval:
+            with patch.object(optimizer.benchmark, "evaluate") as mock_eval:
                 mock_eval.return_value = type("EvalRes", (), {"accuracy": 0.78, "total_time_sec": 1.0})()
                 with patch("prunequest.sweep.optimizer.CheckpointExporter.export"):
                     with patch("prunequest.sweep.optimizer.CheckpointValidator.validate", return_value=(True, "OK")):

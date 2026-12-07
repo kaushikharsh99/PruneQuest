@@ -9,6 +9,7 @@ Evaluation behavior is implemented in `src/prunequest/benchmarks/`. It includes 
 - Small smoke subsets are useful for checking execution, not for strong quality claims.
 - Dataset sample ordering and split behavior are defined by each benchmark/dataset implementation; do not assume the same partition sizes across tasks.
 - Retention values are meaningful only alongside the baseline metric and its direction. Review `benchmarks/constraints.py` and the selected benchmark implementation.
+- FLAP and JIPO use `evaluation.benchmark` for both baseline and candidate acceptance checks, evaluate its `dev` split, and store the benchmark and metric names in results and SQLite trial records. These strategies require a higher-is-better metric.
 
 ## Discover tasks
 

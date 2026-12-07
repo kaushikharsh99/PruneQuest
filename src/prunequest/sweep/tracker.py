@@ -15,8 +15,10 @@ class JointExperimentTracker:
     and quantifies evaluation work saved by joint candidate grouping and cheap screening.
     """
 
-    def __init__(self, run_dir: str):
+    def __init__(self, run_dir: str, benchmark_name: Optional[str] = None, metric_name: Optional[str] = None):
         self.run_dir = run_dir
+        self.benchmark_name = benchmark_name
+        self.metric_name = metric_name
         os.makedirs(run_dir, exist_ok=True)
         self.db_path = os.path.join(run_dir, "experiments.db")
 
@@ -50,15 +52,49 @@ class JointExperimentTracker:
                     rejection_reason TEXT,
                     checkpoint_path TEXT,
                     elapsed_time_sec REAL,
-                    created_at REAL
+                    created_at REAL,
+                    benchmark TEXT,
+                    benchmark_metric TEXT
                 )
             """)
+            columns = {row[1] for row in cursor.execute("PRAGMA table_info(trials)")}
+            if "benchmark" not in columns:
+                cursor.execute("ALTER TABLE trials ADD COLUMN benchmark TEXT")
+            if "benchmark_metric" not in columns:
+                cursor.execute("ALTER TABLE trials ADD COLUMN benchmark_metric TEXT")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT
                 )
             """)
+            if self.benchmark_name:
+                cursor.execute(
+                    "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark', ?)",
+                    (self.benchmark_name,),
+                )
+            if self.metric_name:
+                cursor.execute(
+                    "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark_metric', ?)",
+                    (self.metric_name,),
+                )
+            conn.commit()
+
+    def set_benchmark(self, benchmark_name: str, metric_name: str):
+        if self.benchmark_name == benchmark_name and self.metric_name == metric_name:
+            return
+        self.benchmark_name = benchmark_name
+        self.metric_name = metric_name
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark', ?)",
+                (benchmark_name,),
+            )
+            cursor.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark_metric', ?)",
+                (metric_name,),
+            )
             conn.commit()
 
     def _load_existing_records(self):
@@ -68,7 +104,16 @@ class JointExperimentTracker:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM trials ORDER BY created_at ASC")
+            query = "SELECT * FROM trials"
+            params = ()
+            if self.benchmark_name:
+                query += " WHERE benchmark = ?"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND benchmark_metric = ?"
+                    params += (self.metric_name,)
+            query += " ORDER BY created_at ASC"
+            cursor.execute(query, params)
             for row in cursor.fetchall():
                 rec = dict(row)
                 self.records.append(rec)
@@ -77,6 +122,9 @@ class JointExperimentTracker:
 
     def log_trial(self, record: Dict[str, Any]):
         """Records a trial into memory and SQLite."""
+        record = dict(record)
+        record.setdefault("benchmark", self.benchmark_name)
+        record.setdefault("benchmark_metric", self.metric_name)
         self.records.append(record)
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
@@ -86,8 +134,8 @@ class JointExperimentTracker:
                     params_before, params_after, params_removed, param_retention_pct,
                     screening_loss, accuracy, accuracy_retention_pct,
                     status, rejection_reason, checkpoint_path,
-                    elapsed_time_sec, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    elapsed_time_sec, created_at, benchmark, benchmark_metric
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 record.get("trial_id", f"trial_{len(self.records)}"),
                 record.get("iteration", 0),
@@ -104,7 +152,9 @@ class JointExperimentTracker:
                 str(record.get("rejection_reason", "")),
                 str(record.get("checkpoint_path", "")),
                 float(record.get("elapsed_time_sec", 0.0)),
-                time.time()
+                time.time(),
+                record.get("benchmark"),
+                record.get("benchmark_metric"),
             ))
             conn.commit()
 
@@ -154,7 +204,15 @@ class JointExperimentTracker:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM trials WHERE trial_id = 'baseline' AND status = 'accepted'")
+            query = "SELECT * FROM trials WHERE trial_id = 'baseline' AND status = 'accepted'"
+            params = ()
+            if self.benchmark_name:
+                query += " AND benchmark = ?"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND benchmark_metric = ?"
+                    params += (self.metric_name,)
+            cursor.execute(query, params)
             row = cursor.fetchone()
             if row:
                 return dict(row)
@@ -167,10 +225,18 @@ class JointExperimentTracker:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM trials WHERE status = 'accepted' AND trial_id != 'baseline' AND checkpoint_path != '' "
-                "ORDER BY iteration DESC, created_at DESC"
+            query = (
+                "SELECT * FROM trials WHERE status = 'accepted' AND trial_id != 'baseline' AND checkpoint_path != ''"
             )
+            params = ()
+            if self.benchmark_name:
+                query += " AND benchmark = ?"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND benchmark_metric = ?"
+                    params += (self.metric_name,)
+            query += " ORDER BY iteration DESC, created_at DESC"
+            cursor.execute(query, params)
             rows = cursor.fetchall()
             for row in rows:
                 rec = dict(row)

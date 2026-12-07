@@ -92,6 +92,8 @@ class NativeBenchmark(BaseBenchmark):
     def __init__(self, spec: BenchmarkSpec, seed: int = 42):
         super().__init__(name=spec.name, seed=seed)
         self.spec = spec
+        self.metric_name = spec.scoring.metric
+        self.metric_direction = "higher" if spec.scoring.higher_is_better else "lower"
         self._loaded_samples: Optional[Dict[str, List[BenchmarkSample]]] = None
 
     def _extract_row_record(self, row: Dict[str, Any], idx: int, input_col: str, target_col: str) -> Dict[str, str]:
