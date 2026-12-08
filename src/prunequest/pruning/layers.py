@@ -43,7 +43,7 @@ class LayerPruner(BasePruner):
                     model=adapter.model,
                     tokenizer=adapter.tokenizer,
                     calibration_samples=calibration_samples,
-                    metric="cosine",
+                    metric="angular" if str(self.metric).lower() == "angular" else "cosine",
                     device=adapter.device,
                     max_samples=max_samples,
                 )

@@ -869,15 +869,22 @@ def resume(
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
                 manifest_data = json.load(f)
-            model_id = manifest_data.get("model_id")
-            strategy = manifest_data.get("results", {}).get("strategy", "auto")
+            run_id = manifest_data.get("run_id") or os.path.basename(os.path.abspath(run_dir))
+            model_id = manifest_data.get("model_id") or "Qwen/Qwen2.5-Math-1.5B-Instruct"
+            strategy = manifest_data.get("strategy") or manifest_data.get("results", {}).get("strategy", "auto")
+            benchmark = manifest_data.get("benchmark") or manifest_data.get("results", {}).get("benchmark", "gsm8k")
             resolved_cfg = manifest_data.get("resolved_config_path")
+            if not (resolved_cfg and os.path.exists(resolved_cfg)):
+                fallback_cfg = os.path.join(run_dir, "resolved_config.yaml")
+                resolved_cfg = fallback_cfg if os.path.exists(fallback_cfg) else None
             res = UnifiedOptimizer.optimize(
                 model=model_id,
+                benchmark=benchmark,
                 strategy=strategy,
-                config=resolved_cfg if (resolved_cfg and os.path.exists(resolved_cfg)) else None,
+                config=resolved_cfg,
                 output=run_dir,
                 resume=True,
+                resume_run_id=run_id,
                 console=console,
             )
             console.print("[bold green]✔ Resumed run finished successfully![/bold green]")

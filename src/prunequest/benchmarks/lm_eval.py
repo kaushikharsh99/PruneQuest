@@ -228,9 +228,14 @@ class LMEvalBenchmarkAdapter(BaseBenchmark):
             if candidate_key in task_res:
                 return float(task_res[candidate_key]), candidate_key, "lower"
 
-        # Fallback: find any numeric metric in results
+        # Fallback: find any numeric metric in results (excluding stderr and booleans)
         for k, v in task_res.items():
-            if k not in ("alias", "samples", "sample_count") and isinstance(v, (int, float)):
+            if (
+                k not in ("alias", "samples", "sample_count")
+                and "_stderr" not in k.lower()
+                and not isinstance(v, bool)
+                and isinstance(v, (int, float))
+            ):
                 base_name = k.split(",")[0].lower()
                 direction = "lower" if base_name in self.LOWER_IS_BETTER_METRICS else "higher"
                 return float(v), k, direction

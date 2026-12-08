@@ -73,7 +73,10 @@ class StudioJob:
             if event.event_type in (EventCategory.VALIDATION_COMPLETED, EventCategory.CANDIDATE_SCREENING_COMPLETED):
                 self.progress.update({
                     "current_phase": str(event.phase),
-                    "measured_retention": event.payload.get("accuracy_retention", 0.0),
+                    "measured_retention": event.payload.get(
+                        "accuracy_retention_pct",
+                        event.payload.get("accuracy_retention", 0.0),
+                    ),
                     "best_compression": event.payload.get("best_compression", 0.0),
                     "step": event.payload.get("iteration", 0),
                 })

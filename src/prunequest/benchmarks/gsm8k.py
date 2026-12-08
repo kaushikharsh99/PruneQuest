@@ -133,11 +133,12 @@ class GSM8KBenchmark(BaseBenchmark):
             samples = self.data_splits.get("full", self.data_splits.get("test", []))
         else:
             samples = self.data_splits[split_name]
-        if max_samples:
+        if max_samples is not None:
             samples = samples[:max_samples]
 
         model.eval()
-        if torch.cuda.is_available():
+        use_cuda = torch.cuda.is_available() and "cuda" in str(device)
+        if use_cuda:
             torch.cuda.reset_peak_memory_stats(device=device)
 
         total = len(samples)
@@ -156,9 +157,12 @@ class GSM8KBenchmark(BaseBenchmark):
                 outputs = model.generate(
                     **inputs,
                     max_new_tokens=self.max_new_tokens,
-                    temperature=0.0,
                     do_sample=False,
-                    pad_token_id=tokenizer.eos_token_id,
+                    pad_token_id=(
+                        tokenizer.pad_token_id
+                        if tokenizer.pad_token_id is not None
+                        else tokenizer.eos_token_id
+                    ),
                 )
             t1 = time.perf_counter()
 
@@ -190,7 +194,7 @@ class GSM8KBenchmark(BaseBenchmark):
             if progress_callback:
                 progress_callback(idx + 1, total, correct_count)
 
-        peak_vram = torch.cuda.max_memory_allocated(device=device) / (1024**3) if torch.cuda.is_available() else 0.0
+        peak_vram = torch.cuda.max_memory_allocated(device=device) / (1024**3) if use_cuda else 0.0
         avg_tok_s = total_tokens / total_time if total_time > 0 else 0.0
 
         return EvaluationResult(

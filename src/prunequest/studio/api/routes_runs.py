@@ -200,10 +200,14 @@ def cancel_run(run_id: str):
     """Requests safe cancellation of an active optimization run."""
     mgr = JobManager()
     _, job = _resolve_run(mgr, run_id)
-    success = job is not None and mgr.cancel_job(job.job_id)
-    if not success:
+    if job is None:
         raise HTTPException(status_code=404, detail=f"No active job found for '{run_id}'.")
-    return {"status": "cancelling", "run_id": run_id, "message": "Cancellation requested."}
+    if mgr.cancel_job(job.job_id):
+        return {"status": "cancelling", "run_id": run_id, "message": "Cancellation requested."}
+    with job._lock:
+        if job.status == "cancelling":
+            return {"status": "cancelling", "run_id": run_id, "message": "Cancellation already requested."}
+    raise HTTPException(status_code=404, detail=f"No active job found for '{run_id}'.")
 
 
 @router.post("/{run_id}/resume")
@@ -279,6 +283,8 @@ async def stream_events(
     """
     mgr = JobManager()
     run_dir, active_job = _resolve_run(mgr, run_id)
+    if run_dir is None and active_job is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
 
     # Resolve starting event ID
     header_last_id = request.headers.get("last-event-id")

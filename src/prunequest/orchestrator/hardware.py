@@ -107,11 +107,14 @@ class HardwareInspector:
         If 'auto' or None, automatically selects based on hardware inspection.
         If explicit (e.g. 'cuda:0', 'cpu'), validates and honors the override.
         """
-        if not requested_device or requested_device.lower() in ("auto", "none"):
+        if not requested_device:
             report = cls.inspect()
             return report.recommended_device
 
         dev = requested_device.strip().lower()
+        if dev in ("", "auto", "none"):
+            report = cls.inspect()
+            return report.recommended_device
         if dev.startswith("cuda"):
             index = cls._parse_cuda_index(dev)
             if not torch.cuda.is_available():

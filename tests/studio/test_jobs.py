@@ -301,3 +301,69 @@ def test_home_retention_target_uses_saved_settings(monkeypatch, tmp_path):
         active = client.get("/api/v1/optimization/active").json()
         assert active["job"]["run_id"] == job.run_id
         assert active["job"]["retention_target_pct"] == 94
+
+
+def test_cancel_run_is_idempotent_while_cancelling(monkeypatch, tmp_path):
+    monkeypatch.setattr(JobManager, "_instance", None)
+    manager = JobManager(str(tmp_path / "runs"))
+    started = threading.Event()
+    release = threading.Event()
+
+    def optimize(**kwargs):
+        started.set()
+        release.wait(5)
+        result = completed_result(kwargs["output"])
+        result.status = "interrupted"
+        return result
+
+    with (
+        patch("prunequest.studio.workers.job_manager.UnifiedOptimizer.optimize", side_effect=optimize),
+        TestClient(create_app()) as client,
+    ):
+        start_res = client.post("/api/v1/optimization/start", json={"model_id": "test/cancel"})
+        assert start_res.status_code == 200
+        run_id = start_res.json()["run_id"]
+        assert started.wait(5)
+
+        first = client.post(f"/api/v1/runs/{run_id}/cancel")
+        assert first.status_code == 200
+        assert first.json()["status"] == "cancelling"
+
+        second = client.post(f"/api/v1/runs/{run_id}/cancel")
+        assert second.status_code == 200
+        assert second.json()["status"] == "cancelling"
+
+        release.set()
+        deadline = time.monotonic() + 5
+        while manager._active_job is not None and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        after_finish = client.post(f"/api/v1/runs/{run_id}/cancel")
+        assert after_finish.status_code == 404
+
+
+def test_progress_snapshot_reads_accuracy_retention_pct():
+    from prunequest.studio.workers import StudioJob
+
+    job = StudioJob("job_prog", "run_prog", "running", {"output_dir": "/tmp/run_prog"})
+    pct_event = OptimizationEvent.create(
+        run_id="run_prog",
+        sequence=1,
+        event_type=EventCategory.VALIDATION_COMPLETED,
+        phase=EventPhase.VALIDATION,
+        payload={"accuracy_retention_pct": 98.4, "best_compression": 15.2, "iteration": 2},
+    )
+    assert job.add_event(pct_event) is True
+    assert job.progress["measured_retention"] == 98.4
+    assert job.progress["best_compression"] == 15.2
+    assert job.progress["step"] == 2
+
+    fallback_event = OptimizationEvent.create(
+        run_id="run_prog",
+        sequence=2,
+        event_type=EventCategory.VALIDATION_COMPLETED,
+        phase=EventPhase.VALIDATION,
+        payload={"accuracy_retention": 0.96, "iteration": 3},
+    )
+    assert job.add_event(fallback_event) is True
+    assert job.progress["measured_retention"] == 0.96
