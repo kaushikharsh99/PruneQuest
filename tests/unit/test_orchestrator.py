@@ -535,3 +535,44 @@ def test_disk_space_inspection_checks_existing_output_ancestor(tmp_path):
 
     disk_usage.assert_called_once_with(tmp_path)
     assert hardware.free_disk_gb == 3
+
+
+def test_resolve_device_strips_whitespace_around_auto_and_none():
+    fake_report = MagicMock(recommended_device="cuda:0")
+    with patch.object(HardwareInspector, "inspect", return_value=fake_report) as inspect_mock:
+        assert HardwareInspector.resolve_device(" auto ") == "cuda:0"
+        assert HardwareInspector.resolve_device(" NONE ") == "cuda:0"
+        assert HardwareInspector.resolve_device("   ") == "cuda:0"
+    assert inspect_mock.call_count == 3
+
+
+def test_auto_config_builder_preserves_none_batch_size_and_flap_time_budget(tmp_path):
+    joint_cfg, _, _, _, _ = AutoConfigBuilder.build(
+        model_id="Qwen/Qwen2.5-0.5B-Instruct",
+        preset="quick",
+        strategy="joint",
+        device="cpu",
+        output_dir=str(tmp_path / "joint"),
+    )
+    assert joint_cfg.evaluation.batch_size is None
+
+    flap_cfg, _, _, _, _ = AutoConfigBuilder.build(
+        model_id="Qwen/Qwen2.5-0.5B-Instruct",
+        preset="quick",
+        strategy="flap",
+        device="cpu",
+        output_dir=str(tmp_path / "flap"),
+    )
+    assert flap_cfg.evaluation.batch_size is None
+    assert flap_cfg.pruning.time_budget_sec == 600
+
+    explicit_flap_cfg, _, _, _, _ = AutoConfigBuilder.build(
+        model_id="Qwen/Qwen2.5-0.5B-Instruct",
+        preset="balanced",
+        strategy="flap",
+        device="cpu",
+        batch_size=8,
+        output_dir=str(tmp_path / "flap_explicit"),
+    )
+    assert explicit_flap_cfg.evaluation.batch_size == 8
+    assert explicit_flap_cfg.pruning.time_budget_sec is None

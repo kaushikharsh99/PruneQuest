@@ -168,7 +168,7 @@ class AutoConfigBuilder:
                     ),
                     evaluation=EvaluationConfig(
                         benchmark=effective_benchmark,
-                        batch_size=evaluation_batch_size,
+                        batch_size=batch_size,
                     ),
                     output_dir=resolved_output,
                     reports_dir=os.path.join(resolved_output, "reports"),
@@ -204,10 +204,11 @@ class AutoConfigBuilder:
                         max_candidate_evaluations=search_limit,
                         initial_step_ratio=preset_cfg.initial_flap_ratio,
                         minimum_step_ratio=preset_cfg.minimum_flap_ratio,
+                        time_budget_sec=preset_cfg.time_budget_sec,
                     ),
                     evaluation=EvaluationConfig(
                         benchmark=effective_benchmark,
-                        batch_size=evaluation_batch_size,
+                        batch_size=batch_size,
                         screening_loss_factor=preset_cfg.screening_loss_factor,
                     ),
                     output_dir=resolved_output,
