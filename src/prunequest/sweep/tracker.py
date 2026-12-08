@@ -107,10 +107,10 @@ class JointExperimentTracker:
             query = "SELECT * FROM trials"
             params = ()
             if self.benchmark_name:
-                query += " WHERE benchmark = ?"
+                query += " WHERE (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             query += " ORDER BY created_at ASC"
             cursor.execute(query, params)
@@ -207,10 +207,10 @@ class JointExperimentTracker:
             query = "SELECT * FROM trials WHERE trial_id = 'baseline' AND status = 'accepted'"
             params = ()
             if self.benchmark_name:
-                query += " AND benchmark = ?"
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             cursor.execute(query, params)
             row = cursor.fetchone()
@@ -230,10 +230,10 @@ class JointExperimentTracker:
             )
             params = ()
             if self.benchmark_name:
-                query += " AND benchmark = ?"
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             query += " ORDER BY iteration DESC, created_at DESC"
             cursor.execute(query, params)

@@ -67,6 +67,13 @@ class FLAPOptimizer:
         self.active_channels: Dict[int, list] = {}
 
     def _evaluate_benchmark(self) -> EvaluationResult:
+        # Keep the benchmark partitions identical to the calibration partitions
+        # (same seed, same sizes) so acceptance cannot score calibration/screening rows.
+        self.benchmark.configure_partitions(
+            calibration_samples=self.config.calibration.num_samples,
+            screening_samples=self.config.calibration.screening_samples,
+            acceptance_samples=self.config.calibration.acceptance_samples,
+        )
         result = self.benchmark.evaluate(
             model=self.model,
             tokenizer=self.tokenizer,

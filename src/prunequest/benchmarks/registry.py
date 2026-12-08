@@ -39,12 +39,12 @@ class BenchmarkRegistry:
         # 1. Custom YAML specification
         if name.endswith(".yaml") or name.endswith(".yml") or os.path.exists(name):
             spec = BenchmarkSpec.from_yaml(name)
-            return NativeBenchmark(spec, seed=seed)
+            return NativeBenchmark(spec, seed=seed, batch_size=batch_size)
 
         # 2. Native registered benchmark (e.g., gsm8k)
         if lower_name in cls._native_registry:
             b_cls = cls._native_registry[lower_name]
-            return b_cls(seed=seed, max_new_tokens=max_new_tokens)
+            return b_cls(seed=seed, max_new_tokens=max_new_tokens, batch_size=batch_size)
 
         # 3. Dynamic LM Evaluation Harness task
         if LM_EVAL_AVAILABLE:

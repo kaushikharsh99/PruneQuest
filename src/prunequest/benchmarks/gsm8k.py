@@ -37,16 +37,19 @@ class GSM8KBenchmark(BaseBenchmark):
 
     SYSTEM_PROMPT = "Please reason step by step, and put your final answer within \\boxed{}."
 
-    def __init__(self, seed: int = 42, max_new_tokens: int = 512):
-        super().__init__(name="gsm8k", seed=seed, max_new_tokens=max_new_tokens)
+    def __init__(self, seed: int = 42, max_new_tokens: int = 512, batch_size: int = 1):
+        super().__init__(name="gsm8k", seed=seed, max_new_tokens=max_new_tokens, batch_size=batch_size)
 
     def load_data(
         self,
-        calibration_size: int = 256,
-        dev_size: int = 512,
+        calibration_size: Optional[int] = None,
+        dev_size: Optional[int] = None,
         smoke_size: int = 16,
-        screening_size: int = 64,
+        screening_size: Optional[int] = None,
     ) -> Dict[str, List[BenchmarkSample]]:
+        calibration_size, screening_size, dev_size = self._resolve_partition_sizes(
+            calibration_size, screening_size, dev_size, defaults=(256, 64, 512)
+        )
         try:
             ds = load_dataset("openai/gsm8k", "main")
         except Exception as e:
@@ -59,12 +62,21 @@ class GSM8KBenchmark(BaseBenchmark):
         indices = list(range(len(train_data)))
         rng.shuffle(indices)
 
-        total_needed = calibration_size + screening_size + dev_size
-        if len(train_data) < total_needed:
+        min_needed = calibration_size + screening_size
+        if len(train_data) < min_needed:
             raise BenchmarkError(
                 f"Dataset 'openai/gsm8k' train split contains {len(train_data)} samples, "
-                f"which is fewer than the requested {total_needed} samples "
-                f"(calibration={calibration_size}, screening={screening_size}, dev={dev_size})."
+                f"which is fewer than the {min_needed} samples required for the disjoint "
+                f"calibration ({calibration_size}) + screening ({screening_size}) partitions."
+            )
+        # Shrink the dev slice instead of rejecting small datasets: calibration and
+        # screening rows are never re-used for evaluation.
+        dev_size = min(dev_size, len(train_data) - min_needed)
+        if dev_size <= 0:
+            raise BenchmarkError(
+                f"Dataset 'openai/gsm8k' train split contains {len(train_data)} samples, "
+                f"leaving no rows for dev after calibration ({calibration_size}) + "
+                f"screening ({screening_size})."
             )
 
         calib_idx = indices[:calibration_size]
@@ -113,6 +125,21 @@ class GSM8KBenchmark(BaseBenchmark):
     def verify_answer(self, prediction_text: str, gold_str: str) -> Tuple[bool, str, str]:
         return verify_gsm8k_answer(prediction_text, gold_str)
 
+    def _tokenize_batch(self, tokenizer: PreTrainedTokenizer, prompts: List[str], device: str):
+        """Tokenize a prompt batch with left padding so every row's generation starts at the same index."""
+        pad_token = getattr(tokenizer, "pad_token", None) or getattr(tokenizer, "eos_token", None)
+        original_pad = getattr(tokenizer, "pad_token", None)
+        original_side = getattr(tokenizer, "padding_side", "right")
+        try:
+            if pad_token is not None and original_pad is None:
+                tokenizer.pad_token = pad_token
+            tokenizer.padding_side = "left"
+            return tokenizer(prompts, return_tensors="pt", padding=True).to(device)
+        finally:
+            tokenizer.padding_side = original_side
+            if original_pad is None and pad_token is not None:
+                tokenizer.pad_token = None
+
     def evaluate(
         self,
         model: PreTrainedModel,
@@ -137,7 +164,8 @@ class GSM8KBenchmark(BaseBenchmark):
             samples = samples[:max_samples]
 
         model.eval()
-        if torch.cuda.is_available():
+        cuda_device = str(device).startswith("cuda") and torch.cuda.is_available()
+        if cuda_device:
             torch.cuda.reset_peak_memory_stats(device=device)
 
         total = len(samples)
@@ -146,15 +174,20 @@ class GSM8KBenchmark(BaseBenchmark):
         total_tokens = 0
         total_time = 0.0
 
-        for idx, sample in enumerate(samples):
-            prompt = self.format_prompt(tokenizer, sample)
-            inputs = tokenizer(prompt, return_tensors="pt").to(device)
-            input_len = inputs["input_ids"].shape[1]
+        batch_size = max(1, int(getattr(self, "batch_size", 1) or 1))
+        completed = 0
+        for start in range(0, total, batch_size):
+            batch = samples[start:start + batch_size]
+            prompts = [self.format_prompt(tokenizer, s) for s in batch]
 
             t0 = time.perf_counter()
+            if len(batch) == 1:
+                gen_inputs = tokenizer(prompts[0], return_tensors="pt").to(device)
+            else:
+                gen_inputs = self._tokenize_batch(tokenizer, prompts, device)
             with torch.inference_mode():
                 outputs = model.generate(
-                    **inputs,
+                    **gen_inputs,
                     max_new_tokens=self.max_new_tokens,
                     temperature=0.0,
                     do_sample=False,
@@ -162,35 +195,51 @@ class GSM8KBenchmark(BaseBenchmark):
                 )
             t1 = time.perf_counter()
 
-            gen_time = t1 - t0
-            output_ids = outputs[0][input_len:]
-            num_tokens = len(output_ids)
-            response_text = tokenizer.decode(output_ids, skip_special_tokens=True)
+            batch_time = t1 - t0
+            # Prompts are left padded, so every row starts generating at the full
+            # sequence length; single-row calls stay unpadded and behave as before.
+            generation_start = gen_inputs["input_ids"].shape[1]
+            rows = []
+            batch_tokens = 0
+            for bi, sample in enumerate(batch):
+                output_ids = outputs[bi][generation_start:]
+                num_tokens = len(output_ids)
+                response_text = tokenizer.decode(output_ids, skip_special_tokens=True)
+                rows.append((sample, response_text, num_tokens))
+                batch_tokens += num_tokens
 
-            total_tokens += num_tokens
-            total_time += gen_time
+            for sample, response_text, num_tokens in rows:
+                gen_time = (
+                    batch_time * (num_tokens / batch_tokens)
+                    if batch_tokens > 0
+                    else batch_time / len(rows)
+                )
 
-            is_corr, parsed_pred, gold_cleaned = self.verify_answer(response_text, sample.gold_answer)
-            if is_corr:
-                correct_count += 1
+                total_tokens += num_tokens
+                total_time += gen_time
 
-            records.append({
-                "sample_id": sample.id,
-                "question": sample.question,
-                "gold_answer": sample.gold_answer,
-                "extracted_gold": gold_cleaned,
-                "prediction": response_text,
-                "parsed_prediction": parsed_pred,
-                "is_correct": is_corr,
-                "num_tokens": num_tokens,
-                "gen_time_sec": gen_time,
-                "tokens_per_sec": num_tokens / gen_time if gen_time > 0 else 0.0,
-            })
+                is_corr, parsed_pred, gold_cleaned = self.verify_answer(response_text, sample.gold_answer)
+                if is_corr:
+                    correct_count += 1
 
-            if progress_callback:
-                progress_callback(idx + 1, total, correct_count)
+                records.append({
+                    "sample_id": sample.id,
+                    "question": sample.question,
+                    "gold_answer": sample.gold_answer,
+                    "extracted_gold": gold_cleaned,
+                    "prediction": response_text,
+                    "parsed_prediction": parsed_pred,
+                    "is_correct": is_corr,
+                    "num_tokens": num_tokens,
+                    "gen_time_sec": gen_time,
+                    "tokens_per_sec": num_tokens / gen_time if gen_time > 0 else 0.0,
+                })
 
-        peak_vram = torch.cuda.max_memory_allocated(device=device) / (1024**3) if torch.cuda.is_available() else 0.0
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, correct_count)
+
+        peak_vram = torch.cuda.max_memory_allocated(device=device) / (1024**3) if cuda_device else 0.0
         avg_tok_s = total_tokens / total_time if total_time > 0 else 0.0
 
         return EvaluationResult(

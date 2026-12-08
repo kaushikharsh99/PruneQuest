@@ -158,10 +158,10 @@ class ExperimentTracker:
             query = "SELECT * FROM iterations WHERE candidate_id = 'baseline'"
             params = ()
             if self.benchmark_name:
-                query += " AND benchmark = ?"
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             cur = conn.execute(query, params)
             row = cur.fetchone()
@@ -172,10 +172,10 @@ class ExperimentTracker:
             query = "SELECT * FROM iterations WHERE status = 'accepted'"
             params = ()
             if self.benchmark_name:
-                query += " AND benchmark = ?"
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             query += " ORDER BY step_index DESC LIMIT 1"
             cur = conn.execute(query, params)
@@ -188,10 +188,10 @@ class ExperimentTracker:
             query = "SELECT * FROM iterations WHERE status = 'accepted'"
             params = ()
             if self.benchmark_name:
-                query += " AND benchmark = ?"
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             query += " ORDER BY params_after ASC LIMIT 1"
             cur = conn.execute(query, params)
@@ -203,10 +203,10 @@ class ExperimentTracker:
             query = "SELECT * FROM iterations"
             params = ()
             if self.benchmark_name:
-                query += " WHERE benchmark = ?"
+                query += " WHERE (benchmark IS NULL OR benchmark = ?)"
                 params = (self.benchmark_name,)
                 if self.metric_name:
-                    query += " AND benchmark_metric = ?"
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
                     params += (self.metric_name,)
             query += " ORDER BY step_index ASC"
             cur = conn.execute(query, params)
