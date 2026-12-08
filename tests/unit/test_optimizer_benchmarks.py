@@ -156,6 +156,5 @@ def test_tracker_persists_benchmark_identity_and_metric(tmp_path, tracker_type):
         row = connection.execute(
             f"SELECT benchmark, benchmark_metric FROM {table} WHERE {id_column} = 'baseline'"
         ).fetchone()
-        connection.close()
 
     assert row == ("color-names", "exact_match")
