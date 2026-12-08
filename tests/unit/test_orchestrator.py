@@ -114,6 +114,70 @@ def test_hardware_inspection_for_cpu_does_not_query_cuda(tmp_path):
     get_memory_info.assert_not_called()
 
 
+def test_resolve_device_returns_normalized_cuda_identifier():
+    """resolve_device must return the canonical string, not the raw user input."""
+    with (
+        patch("prunequest.orchestrator.hardware.torch.cuda.is_available", return_value=True),
+        patch("prunequest.orchestrator.hardware.torch.cuda.device_count", return_value=2),
+    ):
+        assert HardwareInspector.resolve_device("  CUDA:1  ") == "cuda:1"
+        assert HardwareInspector.resolve_device("cuda:1") == "cuda:1"
+        assert HardwareInspector.resolve_device("  CPU ") == "cpu"
+
+
+def test_preflight_vram_warning_for_non_normalized_cuda_device():
+    """A raw 'CUDA:1' request must still trigger the VRAM warning path in plan()."""
+    descriptor = MagicMock()
+    descriptor.model_type = "qwen2"
+    descriptor.architecture_class.value = "decoder"
+    descriptor.num_hidden_layers = 4
+    descriptor.hidden_size = 512
+    descriptor.raw_config = {
+        "num_hidden_layers": 4,
+        "hidden_size": 512,
+        "intermediate_size": 1024,
+        "vocab_size": 32000,
+        "num_attention_heads": 8,
+        "num_key_value_heads": 8,
+    }
+    report = MagicMock(descriptor=descriptor)
+    hw = MagicMock(free_vram_gb=0.0, free_disk_gb=500.0, device_name="GPU 1")
+
+    with patch(
+        "prunequest.orchestrator.preflight.StrategyResolver.resolve",
+        return_value=(PruningStrategy.JOINT, "test", report),
+    ), patch(
+        "prunequest.orchestrator.preflight.HardwareInspector.inspect", return_value=hw
+    ) as inspect_hardware, patch(
+        "prunequest.orchestrator.hardware.torch.cuda.is_available", return_value=True
+    ), patch(
+        "prunequest.orchestrator.hardware.torch.cuda.device_count", return_value=2
+    ):
+        plan = PreflightChecker.plan(
+            model_id="Qwen/Qwen2.5-0.5B-Instruct",
+            device=" CUDA:1 ",
+            output_dir="runs/test_run",
+        )
+
+    assert plan.device == "cuda:1"
+    assert plan.device_name == "GPU 1"
+    assert any("GPU VRAM" in warning for warning in plan.warnings)
+    # The device passed to hardware inspection must already be canonical.
+    assert inspect_hardware.call_args.kwargs["device"] == "cuda:1"
+
+
+def test_inspect_checks_cuda_availability_before_device_count(tmp_path):
+    """When CUDA is unavailable the availability error must win and device_count is not queried."""
+    with (
+        patch("prunequest.orchestrator.hardware.torch.cuda.is_available", return_value=False),
+        patch("prunequest.orchestrator.hardware.torch.cuda.device_count") as device_count,
+        pytest.raises(ValueError, match="CUDA is not available"),
+    ):
+        HardwareInspector.inspect(str(tmp_path), device="cuda:0")
+
+    device_count.assert_not_called()
+
+
 def test_strategy_resolver():
     # Test Auto resolution for Qwen2 (decoder with SwiGLU support -> JOINT)
     strat, reason, insp = StrategyResolver.resolve("Qwen/Qwen2.5-0.5B-Instruct", PruningStrategy.AUTO)

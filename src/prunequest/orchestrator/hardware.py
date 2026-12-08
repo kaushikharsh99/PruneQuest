@@ -40,12 +40,12 @@ class HardwareInspector:
 
         if requested not in ("auto", "none", "cpu", "mps"):
             selected_index = cls._parse_cuda_index(requested)
-            device_count = torch.cuda.device_count()
             if not cuda_avail:
                 raise ValueError(
                     f"CUDA device '{device}' was requested, but CUDA is not available on this system. "
                     "Please select --device cpu or ensure NVIDIA drivers and PyTorch CUDA are installed."
                 )
+            device_count = torch.cuda.device_count()
             if selected_index >= device_count:
                 raise ValueError(
                     f"CUDA device '{device}' was requested, but only {device_count} CUDA device(s) are available."
@@ -124,7 +124,9 @@ class HardwareInspector:
                 raise ValueError(
                     f"CUDA device '{requested_device}' was requested, but only {device_count} CUDA device(s) are available."
                 )
-        return requested_device
+        # Return the normalized identifier so callers can rely on a canonical form
+        # ("  CUDA:1  " -> "cuda:1") for startswith checks and downstream lookups.
+        return dev
 
     @staticmethod
     def _parse_cuda_index(device: str) -> int:
