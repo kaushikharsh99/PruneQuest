@@ -111,9 +111,9 @@ def create_app(
     # SPA Fallback Route: any non-API path serves index.html or fallback
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(request: Request, full_path: str):
-        # Allow /docs and /openapi.json to pass through
-        if full_path.startswith(("docs", "openapi.json")):
-            return None
+        # Do not swallow unmatched API or docs subpaths as SPA HTML / JSON null
+        if full_path in ("api", "docs", "openapi.json") or full_path.startswith(("api/", "docs/", "openapi.json/")):
+            raise HTTPException(status_code=404, detail="Not found.")
 
         # Check if requesting a specific static file (e.g. favicon, logo)
         try:

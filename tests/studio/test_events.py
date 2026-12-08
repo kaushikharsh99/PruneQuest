@@ -117,3 +117,11 @@ def test_sse_event_streaming_and_replay(monkeypatch, tmp_path):
         assert res_replay.status_code == 200
         text_replay = res_replay.text
         assert "baseline_completed" in text_replay or "BASELINE_COMPLETED" in text_replay
+
+
+def test_sse_stream_returns_404_for_unknown_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(JobManager, "_instance", None)
+    JobManager(runs_root=str(tmp_path))
+    with TestClient(create_app()) as client:
+        res = client.get("/api/v1/runs/does-not-exist/events")
+        assert res.status_code == 404
