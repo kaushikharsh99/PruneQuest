@@ -170,6 +170,16 @@ model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype="auto", dev
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
 
+    @staticmethod
+    def _escape_markdown_cell(value: str) -> str:
+        """
+        Renders free text inside a single Markdown table cell.
+        Escapes pipes so they cannot open extra columns, and represents
+        line breaks as <br> so the text cannot split its row.
+        """
+        flattened = value.replace("\r\n", "\n").replace("\r", "\n")
+        return flattened.replace("|", "\\|").replace("\n", "<br>")
+
     @classmethod
     def _write_detailed_report(cls, path: str, run: RunDetails, records: List[Dict[str, Any]]):
         table_rows = []
@@ -178,7 +188,7 @@ model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype="auto", dev
             ret = r.get("accuracy_retention_pct", 100.0)
             status = r.get("status", "unknown")
             params = r.get("params_after", 0)
-            desc = r.get("operation_description", "")
+            desc = cls._escape_markdown_cell(str(r.get("operation_description", "")))
             table_rows.append(
                 f"| `{r.get('iteration_id', '')}` | {desc} | {params:,} | {acc:.2f}% | {ret:.2f}% | `{status}` |"
             )
