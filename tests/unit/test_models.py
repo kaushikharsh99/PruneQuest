@@ -2,10 +2,12 @@
 Unit tests for model adapter using a lightweight synthetic Qwen2 model.
 """
 
+from unittest.mock import MagicMock, patch
 import pytest
 from transformers.models.qwen2.configuration_qwen2 import Qwen2Config
 from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
+from prunequest.exceptions import ModelAdapterError
 from prunequest.models.qwen2 import Qwen2Adapter
 from prunequest.models.registry import ModelRegistry
 
@@ -62,3 +64,74 @@ def test_qwen2_adapter_prune_layer(synthetic_qwen2):
 def test_model_registry_resolution():
     adapter = ModelRegistry.get_adapter("Qwen/Qwen2.5-Math-1.5B-Instruct", device="cpu")
     assert isinstance(adapter, Qwen2Adapter)
+
+
+@pytest.mark.parametrize(
+    "model_id,cfg_kwargs",
+    [
+        (
+            "Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4",
+            {
+                "model_type": "qwen2",
+                "architectures": ["Qwen2ForCausalLM"],
+                "quantization_config": {"quant_method": "gptq", "bits": 4},
+            },
+        ),
+        (
+            "Qwen/Qwen2-57B-A14B",
+            {
+                "model_type": "qwen2_moe",
+                "architectures": ["Qwen2MoeForCausalLM"],
+                "num_experts": 64,
+            },
+        ),
+        (
+            "Qwen/Qwen2-VL-7B-Instruct",
+            {
+                "model_type": "qwen2_vl",
+                "architectures": ["Qwen2VLForConditionalGeneration"],
+            },
+        ),
+        (
+            "google/flan-t5-base",
+            {
+                "model_type": "t5",
+                "architectures": ["T5ForConditionalGeneration"],
+                "is_encoder_decoder": True,
+            },
+        ),
+        (
+            "bert-base-uncased",
+            {
+                "model_type": "bert",
+                "architectures": ["BertModel"],
+            },
+        ),
+        (
+            "state-spaces/mamba-130m-hf",
+            {
+                "model_type": "mamba",
+                "architectures": ["MambaForCausalLM"],
+            },
+        ),
+    ],
+)
+def test_model_registry_rejects_non_prunable_architectures(model_id, cfg_kwargs):
+    mock_cfg = MagicMock()
+    mock_cfg.vision_config = None
+    mock_cfg.quantization_config = None
+    mock_cfg.is_encoder_decoder = False
+    mock_cfg.num_experts = 0
+    mock_cfg.n_routed_experts = 0
+    mock_cfg.num_local_experts = 0
+    mock_cfg.num_hidden_layers = 4
+    mock_cfg.hidden_size = 64
+    mock_cfg.num_attention_heads = 4
+    mock_cfg.num_key_value_heads = 2
+    mock_cfg.vocab_size = 1000
+    for k, v in cfg_kwargs.items():
+        setattr(mock_cfg, k, v)
+
+    with patch("transformers.AutoConfig.from_pretrained", return_value=mock_cfg):
+        with pytest.raises(ModelAdapterError, match="unsupported or non-prunable"):
+            ModelRegistry.get_adapter(model_id, device="cpu")
