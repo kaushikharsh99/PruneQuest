@@ -103,7 +103,7 @@ class FLAPConfig(BaseModel):
     def from_yaml(cls, path: str) -> "FLAPConfig":
         resolved_path = path
         if not os.path.exists(resolved_path):
-            repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+            repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
             candidate = os.path.join(repo_dir, path)
             if os.path.exists(candidate):
                 resolved_path = candidate
