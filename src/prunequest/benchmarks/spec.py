@@ -233,7 +233,7 @@ class NativeBenchmark(BaseBenchmark):
         dev_size = min(dev_size, total_len - min_needed)
         if dev_size <= 0:
             raise BenchmarkError(
-                f"Insufficient data in dataset for a non-empty dev partition: available={total_len}, "
+                f"Insufficient data in dataset for disjoint partitions: available={total_len}, "
                 f"calibration={calibration_size} + screening={screening_size} leaves no evaluation rows."
             )
 

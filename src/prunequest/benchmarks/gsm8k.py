@@ -191,9 +191,9 @@ class GSM8KBenchmark(BaseBenchmark):
                     max_new_tokens=self.max_new_tokens,
                     do_sample=False,
                     pad_token_id=(
-                        tokenizer.pad_token_id
-                        if tokenizer.pad_token_id is not None
-                        else tokenizer.eos_token_id
+                        getattr(tokenizer, "pad_token_id", None)
+                        if getattr(tokenizer, "pad_token_id", None) is not None
+                        else getattr(tokenizer, "eos_token_id", None)
                     ),
                 )
             t1 = time.perf_counter()
