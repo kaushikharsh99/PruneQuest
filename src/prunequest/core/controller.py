@@ -90,6 +90,7 @@ class SearchController:
         self.baseline_accuracy: Optional[float] = None  # Primary benchmark baseline
         self.baseline_params: Optional[int] = None
         self.accepted_checkpoints: List[Dict[str, Any]] = []
+        self._restored_from_tracker: bool = False
 
     @property
     def benchmark(self) -> Optional[BaseBenchmark]:
@@ -189,6 +190,8 @@ class SearchController:
             "status": "baseline",
             "checkpoint_path": self.config.model.model_id,
         }
+        if len(self.benchmarks) > 1:
+            self.tracker.log_iteration(root_record)
         self.accepted_checkpoints.append(root_record)
         self.tracker.update_pareto_frontier(self.accepted_checkpoints)
 
@@ -206,6 +209,7 @@ class SearchController:
         if self.baseline_accuracy is None:
             existing_baseline = self.tracker.get_baseline()
             if existing_baseline:
+                self._restored_from_tracker = True
                 self.baseline_accuracy = existing_baseline["accuracy"]
                 self.baseline_params = existing_baseline["params_after"]
                 self.accepted_checkpoints = self.tracker.get_all_accepted()
@@ -234,10 +238,12 @@ class SearchController:
         val_split = self.config.benchmark.split
         val_samples = self._get_split_samples(val_split)
 
+        primary_bench = list(self.benchmarks.values())[0]
+        if self._restored_from_tracker and not primary_bench.data_splits:
+            primary_bench.load_data()
+
         screen_split = "screening" if any("screening" in b.data_splits for b in self.benchmarks.values()) else "smoke"
         screen_samples = min(self.config.benchmark.screening_size, val_samples or self.config.benchmark.screening_size)
-
-        primary_bench = list(self.benchmarks.values())[0]
 
         while iteration < self.config.pruning.max_iterations:
             iteration += 1
@@ -274,11 +280,12 @@ class SearchController:
             # 3. Phase 1: Fast Screening across candidate pool
             for cand in cands:
                 layer_idx = cand.target_info["layer_idx"]
-                layer_backup = self.adapter.model.model.layers[layer_idx]
+                layer_backup = self.adapter.get_layers()[layer_idx]
+                layer_type_backup = self._get_layer_type(layer_idx)
 
                 prune_res = self.pruner.apply_pruning(self.adapter, cand)
                 if not prune_res.validation_passed:
-                    self._rollback_layer(layer_idx, layer_backup)
+                    self._rollback_layer(layer_idx, layer_backup, layer_type=layer_type_backup)
                     continue
 
                 screen_res = primary_bench.evaluate(
@@ -289,7 +296,7 @@ class SearchController:
                     device=self.adapter.device,
                 )
 
-                self._rollback_layer(layer_idx, layer_backup)
+                self._rollback_layer(layer_idx, layer_backup, layer_type=layer_type_backup)
 
                 if screen_res.accuracy > best_screen_score:
                     best_screen_score = screen_res.accuracy
@@ -301,7 +308,8 @@ class SearchController:
 
             # 4. Phase 2: Full Development Benchmark Validation
             best_layer_idx = best_candidate.target_info["layer_idx"]
-            best_layer_backup = self.adapter.model.model.layers[best_layer_idx]
+            best_layer_backup = self.adapter.get_layers()[best_layer_idx]
+            best_layer_type_backup = self._get_layer_type(best_layer_idx)
             prune_res = self.pruner.apply_pruning(self.adapter, best_candidate)
 
             candidate_eval_results: Dict[str, EvaluationResult] = {}
@@ -327,7 +335,7 @@ class SearchController:
 
             if not all_passed:
                 # Rollback candidate: failed multi-benchmark constraint!
-                self._rollback_layer(best_layer_idx, best_layer_backup)
+                self._rollback_layer(best_layer_idx, best_layer_backup, layer_type=best_layer_type_backup)
                 clean_gpu_memory(self.adapter.device)
 
                 fail_summary = "; ".join(f"{k}: {v['reason']}" for k, v in details.items() if not v["passed"])
@@ -384,7 +392,7 @@ class SearchController:
                 reload_ok, reload_msg = True, "skipped"
 
             if not reload_ok:
-                self._rollback_layer(best_layer_idx, best_layer_backup)
+                self._rollback_layer(best_layer_idx, best_layer_backup, layer_type=best_layer_type_backup)
                 clean_gpu_memory(self.adapter.device)
 
                 rej_record = {
@@ -449,6 +457,7 @@ class SearchController:
             clean_gpu_memory(self.adapter.device)
 
         self.tracker.export_csv()
+        self._restored_from_tracker = True
         latest = self.tracker.get_latest_accepted()
         if not latest:
             latest = self.accepted_checkpoints[-1] if self.accepted_checkpoints else {}
@@ -465,12 +474,18 @@ class SearchController:
             "run_dir": self.run_dir,
         }
 
-    def _rollback_layer(self, layer_idx: int, layer_module: torch.nn.Module):
+    def _get_layer_type(self, layer_idx: int) -> Optional[str]:
+        layer_types = getattr(self.adapter.model.config, "layer_types", None)
+        if layer_types is not None and 0 <= layer_idx < len(layer_types):
+            return layer_types[layer_idx]
+        return None
+
+    def _rollback_layer(self, layer_idx: int, layer_module: torch.nn.Module, layer_type: Optional[str] = None):
         layers = self.adapter.get_layers()
         layers.insert(layer_idx, layer_module)
         self.adapter.model.config.num_hidden_layers = len(layers)
         if hasattr(self.adapter.model.config, "layer_types") and self.adapter.model.config.layer_types is not None:
-            self.adapter.model.config.layer_types.insert(layer_idx, "full_attention")
+            self.adapter.model.config.layer_types.insert(layer_idx, layer_type or "full_attention")
         for idx, layer in enumerate(layers):
             if hasattr(layer, "layer_idx"):
                 layer.layer_idx = idx
@@ -513,6 +528,7 @@ class SearchController:
         self.baseline_params = baseline_record["params_after"]
         self.accepted_checkpoints = self.tracker.get_all_accepted()
 
+        self._restored_from_tracker = True
         latest = self.tracker.get_latest_accepted()
         if not latest or latest["status"] == "baseline":
             self.adapter.load()

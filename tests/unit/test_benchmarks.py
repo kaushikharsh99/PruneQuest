@@ -2,7 +2,10 @@
 Unit tests for benchmark parsing, mathematical normalization, and answer extraction.
 """
 
+from unittest.mock import MagicMock, patch
 import pytest
+import torch
+from prunequest.benchmarks.base import BenchmarkSample
 from prunequest.benchmarks.gsm8k import (
     GSM8KBenchmark,
     extract_boxed_content,
@@ -95,3 +98,46 @@ def test_gsm8k_unknown_split_raises():
     dummy_tok = None
     with pytest.raises(BenchmarkError, match="Unknown split 'invalid_split'"):
         bench.evaluate(dummy_model, dummy_tok, split_name="invalid_split")
+
+
+def test_gsm8k_cpu_eval_skips_cuda_and_respects_zero_max_samples():
+    bench = GSM8KBenchmark(max_new_tokens=16)
+    bench.data_splits = {
+        "smoke": [BenchmarkSample(id="s0", question="What is 2+2?", gold_answer="#### 4")]
+    }
+
+    mock_model = MagicMock()
+    mock_model.generate.return_value = torch.tensor([[1, 2, 3, 4]])
+    mock_tok = MagicMock()
+    mock_tok.chat_template = None
+    mock_tok.pad_token_id = 0
+    mock_tok.eos_token_id = 2
+    mock_enc = MagicMock()
+    mock_enc.__getitem__.return_value = torch.tensor([[1, 2]])
+    mock_enc.keys.return_value = ["input_ids"]
+    mock_enc.to.return_value = mock_enc
+    mock_tok.return_value = mock_enc
+    mock_tok.decode.return_value = r"\boxed{4}"
+
+    with (
+        patch("prunequest.benchmarks.gsm8k.torch.cuda.is_available", return_value=True),
+        patch("prunequest.benchmarks.gsm8k.torch.cuda.reset_peak_memory_stats") as mock_reset,
+        patch("prunequest.benchmarks.gsm8k.torch.cuda.max_memory_allocated") as mock_max_mem,
+    ):
+        res_zero = bench.evaluate(mock_model, mock_tok, split_name="smoke", max_samples=0, device="cpu")
+        assert res_zero.total == 0
+        assert mock_model.generate.call_count == 0
+        mock_reset.assert_not_called()
+        mock_max_mem.assert_not_called()
+
+        res_one = bench.evaluate(mock_model, mock_tok, split_name="smoke", max_samples=1, device="cpu")
+        assert res_one.total == 1
+        assert res_one.correct == 1
+        assert res_one.peak_vram_gb == 0.0
+        mock_reset.assert_not_called()
+        mock_max_mem.assert_not_called()
+
+        gen_kwargs = mock_model.generate.call_args.kwargs
+        assert gen_kwargs["do_sample"] is False
+        assert "temperature" not in gen_kwargs
+        assert gen_kwargs["pad_token_id"] == 0

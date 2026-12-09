@@ -126,12 +126,22 @@ export async function fetchActiveOptimization(): Promise<ActiveOptimization> {
   return res.json();
 }
 
-export async function fetchRuns(status?: string, model?: string): Promise<RunSummaryItem[]> {
+export async function fetchRuns(
+  status?: string,
+  model?: string,
+  signal?: AbortSignal
+): Promise<RunSummaryItem[]> {
   const query = new URLSearchParams();
+
   if (status) query.set('status', status);
   if (model) query.set('model', model);
-  const res = await fetch(`${BASE_URL}/runs?${query.toString()}`);
+
+  const res = await fetch(`${BASE_URL}/runs?${query.toString()}`, {
+    signal,
+  });
+
   if (!res.ok) throw new Error('Failed to fetch runs library');
+
   return res.json();
 }
 

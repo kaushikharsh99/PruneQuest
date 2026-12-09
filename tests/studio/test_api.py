@@ -200,3 +200,47 @@ def test_strategy_support_lists_families_by_pruning_method():
     assert {"gemma", "phi3"} <= support["block"] - support["flap"]
     assert support["joint"] == support["flap"] & support["block"]
     assert support["auto"] == support["flap"] | support["block"]
+
+
+def test_unknown_api_and_docs_subpaths_return_404():
+    with TestClient(create_app()) as client:
+        for path in ("/api", "/api/v1/does-not-exist", "/docs/missing", "/openapi.json/missing"):
+            response = client.get(path)
+            assert response.status_code == 404, f"Expected 404 for {path}, got {response.status_code}"
+
+        assert client.get("/docs").status_code == 200
+        assert client.get("/openapi.json").status_code == 200
+
+
+def test_inspect_model_matches_preflight_parameter_and_weight_estimates(tmp_path):
+    config = LlamaConfig(
+        vocab_size=65_536,
+        hidden_size=1024,
+        intermediate_size=4096,
+        num_hidden_layers=2,
+        num_attention_heads=16,
+        num_key_value_heads=4,
+        tie_word_embeddings=False,
+    )
+    config.save_pretrained(tmp_path)
+
+    with TestClient(create_app()) as client:
+        insp_res = client.post("/api/v1/models/inspect", json={"model_id": str(tmp_path)})
+        pref_res = client.post(
+            "/api/v1/optimization/preflight",
+            json={"model_id": str(tmp_path), "device": "cpu"},
+        )
+
+    assert insp_res.status_code == 200
+    assert pref_res.status_code == 200
+    insp = insp_res.json()
+    pref = pref_res.json()
+    hidden = config.hidden_size
+    kv_width = hidden // config.num_attention_heads * config.num_key_value_heads
+    expected_params = (
+        2 * hidden * config.vocab_size
+        + config.num_hidden_layers * (2 * hidden * (hidden + kv_width) + 3 * hidden * config.intermediate_size + 2 * hidden)
+        + hidden
+    )
+    assert insp["estimated_params"] == expected_params
+    assert insp["estimated_weights_gb"] == pref["weights_gb"] == round(expected_params * 2 / 1024**3, 2)

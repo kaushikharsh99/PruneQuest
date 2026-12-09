@@ -385,4 +385,36 @@ def test_cli_studio_help():
     assert "no-browser" in clean_stdout
 
 
+def test_cli_resume_forwards_run_id_and_resolved_config():
+    import json
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = os.path.join(tmpdir, "resolved_config.yaml")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write("model:\n  model_id: Qwen/Qwen2.5-0.5B-Instruct\n")
+
+        manifest_path = os.path.join(tmpdir, "manifest.json")
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "run_id": "orig-run-42",
+                "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+                "strategy": "flap",
+                "benchmark": "arc_easy",
+                "resolved_config_path": cfg_path,
+            }, f)
+
+        with patch("prunequest.cli.UnifiedOptimizer.optimize") as mock_opt:
+            mock_opt.return_value = MagicMock(status="completed")
+            result = runner.invoke(app, ["resume", tmpdir])
+
+        assert result.exit_code == 0, result.stdout
+        mock_opt.assert_called_once()
+        kwargs = mock_opt.call_args.kwargs
+        assert kwargs["resume_run_id"] == "orig-run-42"
+        assert kwargs["benchmark"] == "arc_easy"
+        assert kwargs["strategy"] == "flap"
+        assert kwargs["config"] == cfg_path
+        assert kwargs["output"] == tmpdir
+        assert kwargs["resume"] is True
+
+
 

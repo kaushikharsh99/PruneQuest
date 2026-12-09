@@ -110,3 +110,19 @@ def test_lm_eval_rejects_dummy_calibration():
         adapter = LMEvalBenchmarkAdapter(task_name="arc_challenge")
         with pytest.raises(BenchmarkError, match="does not provide automatic calibration data"):
             adapter.load_data()
+
+
+def test_lm_eval_resolve_metric_ignores_stderr_and_bool():
+    with patch("prunequest.benchmarks.lm_eval.LM_EVAL_AVAILABLE", True):
+        adapter = LMEvalBenchmarkAdapter(task_name="gsm8k")
+        val, name, direction = adapter._resolve_metric(
+            {
+                "alias": "gsm8k",
+                "is_valid": True,
+                "exact_match_stderr,strict-match": 0.012,
+                "exact_match,strict-match": 0.84,
+            }
+        )
+        assert val == 0.84
+        assert name == "exact_match,strict-match"
+        assert direction == "higher"

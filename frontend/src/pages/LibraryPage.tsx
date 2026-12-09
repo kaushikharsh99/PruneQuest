@@ -25,18 +25,35 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const [comparisonResult, setComparisonResult] = useState<any | null>(null);
   const [comparing, setComparing] = useState<boolean>(false);
 
-  const loadRuns = () => {
-    setLoading(true);
-    fetchRuns(statusFilter === 'all' ? undefined : statusFilter, undefined)
-      .then((data) => {
-        setRuns(data);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  };
-
   useEffect(() => {
-    loadRuns();
+    const controller = new AbortController();
+
+    setLoading(true);
+
+    fetchRuns(
+      statusFilter === 'all' ? undefined : statusFilter,
+      undefined,
+      controller.signal
+    )
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setRuns(data);
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted && error?.name !== 'AbortError') {
+          console.error('Failed to load runs:', error);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
   }, [statusFilter]);
 
   const handleResume = async (runId: string) => {

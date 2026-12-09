@@ -5,6 +5,7 @@ Model discovery and inspection API routes for PruneQuest Studio.
 from typing import List, Dict, Any
 from fastapi import APIRouter
 from prunequest.models.discovery import ModelInspector, CapabilityLevel
+from prunequest.orchestrator.model_size import count_model_parameters
 from prunequest.orchestrator.strategy import StrategyResolver
 from prunequest.studio.schemas import ModelInspectRequest, ModelInspectResponse
 
@@ -91,12 +92,18 @@ def inspect_model(req: ModelInspectRequest):
         vocab_size = desc.vocab_size
 
         estimated_params = None
-        if num_layers and hidden_size and vocab_size:
-            # Standard transformer formula: embeddings + layers * (attn + mlp)
-            layer_params = 4 * (hidden_size ** 2) + (3 * hidden_size * intermediate_size if intermediate_size else 8 * hidden_size ** 2)
-            estimated_params = vocab_size * hidden_size + num_layers * layer_params
+        if desc.model_type != "unknown" and isinstance(raw_cfg, dict):
+            try:
+                estimated_params = count_model_parameters(desc.model_type, raw_cfg)
+            except (KeyError, TypeError, ValueError):
+                if num_layers and hidden_size and vocab_size:
+                    # Fallback transformer formula for architectures outside AutoModelForCausalLM
+                    layer_params = 4 * (hidden_size ** 2) + (
+                        3 * hidden_size * intermediate_size if intermediate_size else 8 * hidden_size ** 2
+                    )
+                    estimated_params = vocab_size * hidden_size + num_layers * layer_params
 
-        weights_gb = round(estimated_params * 2 / 1e9, 2) if estimated_params else None
+        weights_gb = round(estimated_params * 2 / 1024**3, 2) if estimated_params else None
         is_supported = report.capability_level in (
             CapabilityLevel.LEVEL_2_EXPERIMENTAL_PRUNING,
             CapabilityLevel.LEVEL_3_VERIFIED_PRUNING,

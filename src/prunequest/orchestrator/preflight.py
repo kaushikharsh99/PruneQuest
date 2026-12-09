@@ -89,8 +89,8 @@ class PreflightChecker:
         search_limit, evaluation_batch_size = AutoConfigBuilder.search_limits(
             resolved_strat, preset_cfg, max_iterations, batch_size
         )
-        hw = HardwareInspector.inspect(output_dir)
         resolved_device = HardwareInspector.resolve_device(device)
+        hw = HardwareInspector.inspect(output_dir, device=resolved_device)
 
         # Inspect dataset if provided
         dataset_fmt = None

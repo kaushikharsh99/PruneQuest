@@ -56,3 +56,15 @@ def test_config_validation():
     with pytest.raises(ValidationError):
         # extra/unknown field forbidden
         PruneQuestConfig.model_validate({"unknown_field": "disallowed"})
+
+
+def test_flap_and_sweep_from_yaml_resolve_repo_root_outside_cwd(tmp_path, monkeypatch):
+    from prunequest.flap.config import FLAPConfig
+    from prunequest.sweep.config import JointSweepConfig
+
+    monkeypatch.chdir(tmp_path)
+    flap_cfg = FLAPConfig.from_yaml("configs/qwen_math_flap.yaml")
+    sweep_cfg = JointSweepConfig.from_yaml("configs/full_sweep.yaml")
+
+    assert flap_cfg.model.model_id
+    assert sweep_cfg.model.model_id
