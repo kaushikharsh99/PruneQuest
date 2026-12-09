@@ -19,10 +19,12 @@ from prunequest.flap.allocation import PruningAllocator
 from prunequest.flap.pruning.slicer import MLPSlicer
 from prunequest.flap.pruning.manager import PruningStateManager
 from prunequest.flap.evaluation.screening import ProxyScreeningEvaluator
-from prunequest.flap.evaluation.gsm8k import GSM8KEvaluator
 from prunequest.flap.export.exporter import CheckpointExporter
 from prunequest.flap.export.validator import CheckpointValidator
 from prunequest.flap.core.tracker import ExperimentTracker
+from prunequest.benchmarks.base import EvaluationResult
+from prunequest.benchmarks.registry import BenchmarkRegistry
+from prunequest.exceptions import BenchmarkError
 
 
 class FLAPOptimizer:
@@ -32,7 +34,23 @@ class FLAPOptimizer:
 
     def __init__(self, config: FLAPConfig):
         self.config = config
-        self.tracker = ExperimentTracker(config.output_dir)
+        self.benchmark = BenchmarkRegistry.get_benchmark(
+            config.evaluation.benchmark,
+            seed=config.calibration.seed,
+            max_new_tokens=config.evaluation.max_new_tokens,
+            batch_size=config.evaluation.batch_size or 1,
+        )
+        self.benchmark_name = self.benchmark.name
+        if self.benchmark.metric_direction != "higher":
+            raise BenchmarkError(
+                f"FLAP requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
+                f"the lower-is-better metric '{self.benchmark.metric_name}'."
+            )
+        self.tracker = ExperimentTracker(
+            config.output_dir,
+            benchmark_name=self.benchmark_name,
+            metric_name=self.benchmark.metric_name,
+        )
         self.adapter = None
         self.model = None
         self.tokenizer = None
@@ -47,6 +65,29 @@ class FLAPOptimizer:
         self.baseline_loss: float = 0.0
         self.baseline_params: int = 0
         self.active_channels: Dict[int, list] = {}
+
+    def _evaluate_benchmark(self) -> EvaluationResult:
+        # Keep the benchmark partitions identical to the calibration partitions
+        # (same seed, same sizes) so acceptance cannot score calibration/screening rows.
+        self.benchmark.configure_partitions(
+            calibration_samples=self.config.calibration.num_samples,
+            screening_samples=self.config.calibration.screening_samples,
+            acceptance_samples=self.config.calibration.acceptance_samples,
+        )
+        result = self.benchmark.evaluate(
+            model=self.model,
+            tokenizer=self.tokenizer,
+            split_name="dev",
+            max_samples=self.config.calibration.acceptance_samples,
+            device=self.config.model.device,
+        )
+        self.tracker.set_benchmark(self.benchmark.name, self.benchmark.metric_name)
+        if self.benchmark.metric_direction != "higher":
+            raise BenchmarkError(
+                f"FLAP requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
+                f"the lower-is-better metric '{self.benchmark.metric_name}'."
+            )
+        return result
 
     def initialize(self):
         """Load model, tokenizer, and dataset partitions."""
@@ -139,17 +180,8 @@ class FLAPOptimizer:
         )
         self.baseline_loss = screen_res.loss
 
-        # Mathematical accuracy baseline
-        accept_res = GSM8KEvaluator.evaluate(
-            model=self.model,
-            tokenizer=self.tokenizer,
-            samples=self.splits["acceptance"],
-            device=self.config.model.device,
-            batch_size=self.config.evaluation.batch_size,
-            max_batch_size=self.config.evaluation.max_batch_size,
-            max_new_tokens=self.config.evaluation.max_new_tokens,
-            temperature=self.config.evaluation.temperature,
-        )
+        # Evaluate the configured development benchmark for the acceptance baseline.
+        accept_res = self._evaluate_benchmark()
         self.baseline_accuracy = accept_res.accuracy
         print(f"\n✔ Baseline Established: Score = {accept_res.correct}/{accept_res.total} ({accept_res.accuracy*100:.2f}%) | Screening Loss = {screen_res.loss:.3f}\n")
 
@@ -294,17 +326,8 @@ class FLAPOptimizer:
                 step_ratio *= self.config.pruning.backoff_factor
                 continue
 
-            # 5. Stage B: Mathematical accuracy evaluation
-            accept_res = GSM8KEvaluator.evaluate(
-                model=self.model,
-                tokenizer=self.tokenizer,
-                samples=self.splits["acceptance"],
-                device=self.config.model.device,
-                batch_size=self.config.evaluation.batch_size,
-                max_batch_size=self.config.evaluation.max_batch_size,
-                max_new_tokens=self.config.evaluation.max_new_tokens,
-                temperature=self.config.evaluation.temperature,
-            )
+            # 5. Stage B: Configured benchmark evaluation
+            accept_res = self._evaluate_benchmark()
             retention_pct = (accept_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
             print(f"\n[Candidate {cand_id}] Pruned: {target_ratio*100:.2f}% | Score: {accept_res.correct}/{accept_res.total} ({accept_res.accuracy*100:.2f}%) | Retention: {retention_pct:.2f}%\n")
 
@@ -438,5 +461,6 @@ class FLAPOptimizer:
             "model_id": self.config.model.model_id,
             "metric": self.config.flap.metric.upper(),
             "target": self.config.pruning.target,
-            "benchmark": self.config.evaluation.benchmark.upper(),
+            "benchmark": self.benchmark_name,
+            "benchmark_metric": self.benchmark.metric_name,
         }

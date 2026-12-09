@@ -89,9 +89,11 @@ class NativeBenchmark(BaseBenchmark):
     Executes a declarative BenchmarkSpec natively.
     """
 
-    def __init__(self, spec: BenchmarkSpec, seed: int = 42):
-        super().__init__(name=spec.name, seed=seed)
+    def __init__(self, spec: BenchmarkSpec, seed: int = 42, batch_size: int = 1):
+        super().__init__(name=spec.name, seed=seed, batch_size=batch_size)
         self.spec = spec
+        self.metric_name = spec.scoring.metric
+        self.metric_direction = "higher" if spec.scoring.higher_is_better else "lower"
         self._loaded_samples: Optional[Dict[str, List[BenchmarkSample]]] = None
 
     def _extract_row_record(self, row: Dict[str, Any], idx: int, input_col: str, target_col: str) -> Dict[str, str]:
@@ -113,11 +115,14 @@ class NativeBenchmark(BaseBenchmark):
 
     def load_data(
         self,
-        calibration_size: int = 256,
-        dev_size: int = 512,
+        calibration_size: Optional[int] = None,
+        dev_size: Optional[int] = None,
         smoke_size: int = 16,
-        screening_size: int = 64,
+        screening_size: Optional[int] = None,
     ) -> Dict[str, List[BenchmarkSample]]:
+        calibration_size, screening_size, dev_size = self._resolve_partition_sizes(
+            calibration_size, screening_size, dev_size, defaults=(256, 64, 512)
+        )
         if self._loaded_samples is not None:
             return self._loaded_samples
 
@@ -216,12 +221,20 @@ class NativeBenchmark(BaseBenchmark):
 
         # Disjoint deterministic slicing to strictly prevent data leakage between calibration and evaluation
         total_len = len(samples)
-        needed = calibration_size + screening_size + dev_size
-        if total_len < needed:
+        min_needed = calibration_size + screening_size
+        if total_len < min_needed:
             raise BenchmarkError(
                 f"Insufficient data in dataset for disjoint partitions: available={total_len}, "
-                f"required={needed} (calibration={calibration_size} + screening={screening_size} + dev={dev_size}). "
+                f"required={min_needed} (calibration={calibration_size} + screening={screening_size}). "
                 f"Data leakage between calibration and development is strictly prevented."
+            )
+        # Clamp the dev slice instead of rejecting small datasets outright; calibration and
+        # screening rows are never re-used for development.
+        dev_size = min(dev_size, total_len - min_needed)
+        if dev_size <= 0:
+            raise BenchmarkError(
+                f"Insufficient data in dataset for disjoint partitions: available={total_len}, "
+                f"calibration={calibration_size} + screening={screening_size} leaves no evaluation rows."
             )
 
         calib_end = calibration_size

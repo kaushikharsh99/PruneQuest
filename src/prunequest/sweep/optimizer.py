@@ -21,10 +21,12 @@ from prunequest.flap.metrics import FLAPMetricCalculator
 from prunequest.flap.standardization import ScoreStandardizer
 from prunequest.flap.allocation import PruningAllocator, AllocationPlan
 from prunequest.flap.evaluation.screening import ProxyScreeningEvaluator
-from prunequest.flap.evaluation.gsm8k import GSM8KEvaluator
 from prunequest.flap.export.exporter import CheckpointExporter
 from prunequest.flap.export.validator import CheckpointValidator
 from prunequest.pruning.importance import compute_block_influence
+from prunequest.benchmarks.base import EvaluationResult
+from prunequest.benchmarks.registry import BenchmarkRegistry
+from prunequest.exceptions import BenchmarkError
 from rich.console import Console
 from rich.panel import Panel
 
@@ -79,7 +81,23 @@ class JointIncrementalOptimizer:
         self.run_dir = config.output_dir
         os.makedirs(self.run_dir, exist_ok=True)
 
-        self.tracker = JointExperimentTracker(self.run_dir)
+        self.benchmark = BenchmarkRegistry.get_benchmark(
+            config.evaluation.benchmark,
+            seed=config.calibration.seed,
+            max_new_tokens=config.evaluation.max_new_tokens,
+            batch_size=config.evaluation.batch_size or 1,
+        )
+        self.benchmark_name = self.benchmark.name
+        if self.benchmark.metric_direction != "higher":
+            raise BenchmarkError(
+                f"JIPO requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
+                f"the lower-is-better metric '{self.benchmark.metric_name}'."
+            )
+        self.tracker = JointExperimentTracker(
+            self.run_dir,
+            benchmark_name=self.benchmark_name,
+            metric_name=self.benchmark.metric_name,
+        )
         self.checkpoints_dir = os.path.join(self.run_dir, "checkpoints")
 
         self.adapter: Optional[BaseModelAdapter] = None
@@ -108,6 +126,29 @@ class JointIncrementalOptimizer:
         self.block_pruning_exhausted: bool = False
         self.failed_block_indices: set = set()
         self.active_channels: Dict[int, List[int]] = {}
+
+    def _evaluate_benchmark(self) -> EvaluationResult:
+        # Keep the benchmark partitions identical to the calibration partitions
+        # (same seed, same sizes) so acceptance cannot score calibration/screening rows.
+        self.benchmark.configure_partitions(
+            calibration_samples=self.config.calibration.num_samples,
+            screening_samples=self.config.calibration.screening_samples,
+            acceptance_samples=self.config.calibration.acceptance_samples,
+        )
+        result = self.benchmark.evaluate(
+            model=self.model,
+            tokenizer=self.tokenizer,
+            split_name="dev",
+            max_samples=self.config.calibration.acceptance_samples,
+            device=self.config.model.device,
+        )
+        self.tracker.set_benchmark(self.benchmark.name, self.benchmark.metric_name)
+        if self.benchmark.metric_direction != "higher":
+            raise BenchmarkError(
+                f"JIPO requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
+                f"the lower-is-better metric '{self.benchmark.metric_name}'."
+            )
+        return result
 
     def initialize(self):
         """Loads model, tokenizer, and dataset partitions."""
@@ -142,7 +183,7 @@ class JointIncrementalOptimizer:
         self.baseline_params = sum(p.numel() for p in self.model.parameters())
 
     def run_baseline(self) -> Dict[str, Any]:
-        """Establishes unpruned baseline for loss and GSM8K reasoning accuracy."""
+        """Establishes the unpruned baseline for loss and the configured benchmark."""
         existing = self.tracker.get_baseline()
         if existing and existing.get("screening_loss", 0.0) > 0.0:
             self.baseline_accuracy = existing["accuracy"]
@@ -159,14 +200,8 @@ class JointIncrementalOptimizer:
         )
         self.baseline_loss = screen_res.loss
 
-        # Accuracy baseline
-        eval_res = GSM8KEvaluator.evaluate(
-            self.model, self.tokenizer, self.acceptance_samples, device=dev,
-            batch_size=self.config.evaluation.batch_size,
-            max_batch_size=self.config.evaluation.max_batch_size,
-            max_new_tokens=self.config.evaluation.max_new_tokens,
-            temperature=self.config.evaluation.temperature,
-        )
+        # Configured benchmark baseline
+        eval_res = self._evaluate_benchmark()
         self.baseline_accuracy = eval_res.accuracy
         self.tracker.record_full_evaluation()
 
@@ -560,15 +595,8 @@ class JointIncrementalOptimizer:
 
             # ================= LEVEL 3: VALIDATION =================
             if joint_passed_screen and joint_cand is not None:
-                console.print(f"   [bold cyan]▶ Level 3: Full GSM8K benchmark validation ({len(self.acceptance_samples)} samples)...[/bold cyan]")
-                # Full GSM8K development validation for Joint candidate
-                eval_res = GSM8KEvaluator.evaluate(
-                    self.model, self.tokenizer, self.acceptance_samples, device=dev,
-                    batch_size=self.config.evaluation.batch_size,
-                    max_batch_size=self.config.evaluation.max_batch_size,
-                    max_new_tokens=self.config.evaluation.max_new_tokens,
-                    temperature=self.config.evaluation.temperature,
-                )
+                console.print(f"   [bold cyan]▶ Level 3: {self.benchmark_name} validation...[/bold cyan]")
+                eval_res = self._evaluate_benchmark()
                 self.tracker.record_full_evaluation()
                 retention_pct = (eval_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
 
@@ -714,15 +742,8 @@ class JointIncrementalOptimizer:
                         continue
 
                     console.print(f"      [green]✔ Passed Screening:[/green] Loss {alt_screen.loss:.4f} <= threshold {loss_thresh:.4f}")
-                    console.print(f"      [bold cyan]▶ Launching full GSM8K evaluation ({len(self.acceptance_samples)} samples)...[/bold cyan]")
-                    # Tier 3: Benchmark validation for alternative
-                    alt_eval = GSM8KEvaluator.evaluate(
-                        self.model, self.tokenizer, self.acceptance_samples, device=dev,
-                        batch_size=self.config.evaluation.batch_size,
-                        max_batch_size=self.config.evaluation.max_batch_size,
-                        max_new_tokens=self.config.evaluation.max_new_tokens,
-                        temperature=self.config.evaluation.temperature,
-                    )
+                    console.print(f"      [bold cyan]▶ Launching {self.benchmark_name} evaluation...[/bold cyan]")
+                    alt_eval = self._evaluate_benchmark()
                     self.tracker.record_full_evaluation()
                     retention_pct = (alt_eval.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
 
@@ -811,6 +832,8 @@ class JointIncrementalOptimizer:
         summary = {
             "status": "completed",
             "stopping_reason": stopping_reason,
+            "benchmark": self.benchmark_name,
+            "benchmark_metric": self.benchmark.metric_name,
             "baseline_accuracy": self.baseline_accuracy,
             "baseline_params": self.baseline_params,
             "best_checkpoint": best_ckpt,

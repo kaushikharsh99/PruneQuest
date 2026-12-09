@@ -2,11 +2,13 @@
 Unit tests for Joint Incremental Pruning Optimizer (JIPO) and Full Sweep Engine.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import torch
 import torch.nn as nn
 from transformers import PreTrainedModel, PretrainedConfig
 
+from prunequest.benchmarks.registry import BenchmarkRegistry
 from prunequest.sweep.config import JointSweepConfig, JointPruningConfig
 from prunequest.sweep.state import JointStateManager
 from prunequest.sweep.optimizer import JointIncrementalOptimizer, JointCandidate
@@ -47,6 +49,24 @@ class DummyModel(PreTrainedModel):
             DummyDecoderLayer(hidden_size, intermediate_size, i)
             for i in range(num_layers)
         ])
+
+    def forward(self, input_ids=None, attention_mask=None, output_hidden_states=False, **kwargs):
+        """Minimal forward pass that exercises every layer MLP so FLAP hooks fire."""
+        if isinstance(input_ids, torch.Tensor) and input_ids.dim() >= 2:
+            batch, seq_len = input_ids.shape[0], input_ids.shape[1]
+        else:
+            batch, seq_len = 1, 8
+        hidden = torch.zeros(batch, seq_len, self.config.hidden_size)
+        hidden_states = [hidden]
+        for layer in self.model.layers:
+            mlp = getattr(layer, "mlp", None)
+            if mlp is not None:
+                hidden = mlp.down_proj(mlp.up_proj(hidden))
+            hidden_states.append(hidden)
+        return SimpleNamespace(
+            last_hidden_state=hidden,
+            hidden_states=hidden_states if output_hidden_states else None,
+        )
 
 
 def test_joint_state_manager_backup_restore():
@@ -163,7 +183,7 @@ def test_joint_optimizer_workflow(tmp_path):
     # Mock screening to pass and GSM8K to pass (Joint Accepted)
     with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
         mock_screen.return_value = type("ScreenRes", (), {"loss": 1.05})()
-        with patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate") as mock_eval:
+        with patch.object(optimizer.benchmark, "evaluate") as mock_eval:
             mock_eval.return_value = type("EvalRes", (), {"accuracy": 0.80, "total_time_sec": 1.0})()
             with patch("prunequest.sweep.optimizer.CheckpointExporter.export"):
                 with patch("prunequest.sweep.optimizer.CheckpointValidator.validate", return_value=(True, "OK")):
@@ -220,7 +240,7 @@ def test_joint_optimizer_block_failure_lock_and_cumulative_flap(tmp_path):
 
     with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
         mock_screen.return_value = type("ScreenRes", (), {"loss": 1.05})()
-        with patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate", side_effect=mock_eval_fn):
+        with patch.object(optimizer.benchmark, "evaluate", side_effect=mock_eval_fn):
             with patch("prunequest.sweep.optimizer.CheckpointExporter.export"):
                 with patch("prunequest.sweep.optimizer.CheckpointValidator.validate", return_value=(True, "OK")):
                     summary = optimizer.optimize(max_iterations=2)
@@ -255,7 +275,24 @@ def test_joint_optimizer_resume(tmp_path):
     with open(ckpt_dir / "config.json", "w") as f:
         json.dump(cfg_data, f)
 
-    tracker = JointExperimentTracker(str(tmp_path))
+    cfg = JointSweepConfig(
+        output_dir=str(tmp_path),
+        pruning=JointPruningConfig(
+            max_iterations=2,
+            initial_flap_ratio=0.05,
+            retention=0.95,
+            min_remaining_layers=2,
+        ),
+    )
+
+    # Records must be written under the same benchmark identity the optimizer loads,
+    # otherwise the benchmark-scoped resume query cannot see the seeded history.
+    seed_benchmark = BenchmarkRegistry.get_benchmark(cfg.evaluation.benchmark)
+    tracker = JointExperimentTracker(
+        str(tmp_path),
+        benchmark_name=seed_benchmark.name,
+        metric_name=seed_benchmark.metric_name,
+    )
     tracker.log_trial({
         "trial_id": "baseline",
         "iteration": 0,
@@ -295,16 +332,6 @@ def test_joint_optimizer_resume(tmp_path):
         "checkpoint_path": str(ckpt_dir),
     })
 
-    cfg = JointSweepConfig(
-        output_dir=str(tmp_path),
-        pruning=JointPruningConfig(
-            max_iterations=2,
-            initial_flap_ratio=0.05,
-            retention=0.95,
-            min_remaining_layers=2,
-        ),
-    )
-
     optimizer = JointIncrementalOptimizer(cfg)
     optimizer.model = DummyModel(num_layers=4, hidden_size=32, intermediate_size=64)
     optimizer.tokenizer = MagicMock()
@@ -325,7 +352,7 @@ def test_joint_optimizer_resume(tmp_path):
     with patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=dummy_reloaded_model):
         with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
             mock_screen.return_value = type("ScreenRes", (), {"loss": 1.05})()
-            with patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate") as mock_eval:
+            with patch.object(optimizer.benchmark, "evaluate") as mock_eval:
                 mock_eval.return_value = type("EvalRes", (), {"accuracy": 0.78, "total_time_sec": 1.0})()
                 with patch("prunequest.sweep.optimizer.CheckpointExporter.export"):
                     with patch("prunequest.sweep.optimizer.CheckpointValidator.validate", return_value=(True, "OK")):
