@@ -95,16 +95,18 @@ class DatasetInspector:
         explicit_target: Optional[str] = None,
         prompt_template: str = "{{ input }}",
         system_prompt: Optional[str] = None,
+        split: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Generates rendered prompt preview cards for the dataset.
         """
         inspection = cls.inspect(
             source,
+            split=split,
             explicit_input=explicit_input,
             explicit_target=explicit_target,
         )
-        resolved = DatasetSourceResolver.resolve(source)
+        resolved = DatasetSourceResolver.resolve(source, split=split)
         sample_rows, _, _ = DatasetSourceResolver.read_preview_records(resolved, limit=limit)
 
         inp_col = inspection.input_column

@@ -98,6 +98,7 @@ def preview_dataset(req: DatasetActionRequest):
             explicit_input=req.input_column,
             explicit_target=req.target_column,
             limit=req.limit,
+            split=req.split,
         )
         return {"samples": samples}
     except Exception as e:

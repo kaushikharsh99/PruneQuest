@@ -143,15 +143,17 @@ class DatasetSourceResolver:
         Returns: (sample_rows, total_count_or_none, splits)
         """
         if resolved.source_type == DatasetSourceType.LOCAL_FILE:
-            return cls._read_local_records(resolved.path_or_id, resolved.file_format, limit=limit)
+            return cls._read_local_records(resolved.path_or_id, resolved.file_format, limit=limit, split=resolved.split)
         elif resolved.source_type == DatasetSourceType.BENCHMARK_SPEC:
             from prunequest.benchmarks.spec import BenchmarkSpec
             spec = BenchmarkSpec.from_yaml(resolved.path_or_id)
-            inner_resolved = cls.resolve(spec.dataset.path)
+            inner_resolved = cls.resolve(spec.dataset.path, split=resolved.split)
             return cls.read_preview_records(inner_resolved, limit=limit)
         elif resolved.source_type == DatasetSourceType.HUGGINGFACE:
             return cls._read_huggingface_records(resolved, limit=limit)
         elif resolved.source_type == DatasetSourceType.REGISTERED_BENCHMARK:
+            if resolved.split is not None:
+                raise BenchmarkError("Selecting a split is not supported for registered benchmarks")
             from prunequest.benchmarks.registry import BenchmarkRegistry
             bench = BenchmarkRegistry.get_benchmark(resolved.path_or_id)
             data = bench.load_data(calibration_size=10, dev_size=limit)
@@ -159,6 +161,8 @@ class DatasetSourceResolver:
             records = [{"question": s.question, "answer": s.gold_answer} for s in dev_samples[:limit]]
             return records, len(dev_samples), list(data.keys())
         elif resolved.source_type == DatasetSourceType.LM_EVAL:
+            if resolved.split is not None:
+                raise BenchmarkError("Selecting a split is not supported for LM Eval tasks")
             return [{"task": resolved.path_or_id}], None, ["eval"]
 
         return [], None, []
@@ -169,7 +173,10 @@ class DatasetSourceResolver:
         path: str,
         file_format: Optional[str],
         limit: int = 50,
+        split: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], Optional[int], List[str]]:
+        if file_format in ("jsonl", "csv", "parquet") and split not in (None, "all"):
+            raise BenchmarkError(f"Split '{split}' is not available in {path}; available split: all")
         if file_format == "jsonl":
             records = []
             total = 0
@@ -185,10 +192,16 @@ class DatasetSourceResolver:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, list):
+                if split not in (None, "all"):
+                    raise BenchmarkError(f"Split '{split}' is not available in {path}; available split: all")
                 return data[:limit], len(data), ["all"]
             elif isinstance(data, dict):
                 # Could be split-separated: {"train": [...], "test": [...]}
                 splits = list(data.keys())
+                if split is not None:
+                    if split not in data or not isinstance(data[split], list):
+                        raise BenchmarkError(f"Split '{split}' is not available in {path}; available splits: {splits}")
+                    return data[split][:limit], len(data[split]), splits
                 for sp in ("train", "test", "validation", "dev"):
                     if sp in data and isinstance(data[sp], list):
                         return data[sp][:limit], len(data[sp]), splits
@@ -209,9 +222,11 @@ class DatasetSourceResolver:
         elif file_format == "directory":
             # Pick first file
             for f in sorted(os.listdir(path)):
-                if f.endswith((".jsonl", ".json", ".csv", ".parquet")):
+                if f.endswith((".jsonl", ".json", ".csv", ".parquet")) and (split is None or os.path.splitext(f)[0] == split):
                     sub_fmt = f.split(".")[-1]
                     return cls._read_local_records(os.path.join(path, f), sub_fmt, limit=limit)
+            if split is not None:
+                raise BenchmarkError(f"Split '{split}' is not available in {path}")
 
         return [], None, []
 
