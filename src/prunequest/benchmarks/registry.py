@@ -34,23 +34,33 @@ class BenchmarkRegistry:
         num_fewshot: int = 0,
         batch_size: int = 1,
     ) -> BaseBenchmark:
-        lower_name = name.lower().strip()
+        clean_name = name.strip()
+        lower_name = clean_name.lower()
+        prefix, separator, task = clean_name.partition(":")
+        explicit_harness = bool(separator) and prefix.lower() in ("lm_eval", "lm-eval")
+        task_name = task.strip() if explicit_harness else clean_name
+        if explicit_harness and not task_name:
+            raise BenchmarkError(f"Missing LM-Eval task name in '{name}'.")
 
-        # 1. Custom YAML specification
-        if name.endswith(".yaml") or name.endswith(".yml") or os.path.exists(name):
-            spec = BenchmarkSpec.from_yaml(name)
-            return NativeBenchmark(spec, seed=seed, batch_size=batch_size)
+        if not explicit_harness:
+            # 1. Custom YAML specifications and local-path errors.
+            yaml_suffix = lower_name.endswith((".yaml", ".yml"))
+            if yaml_suffix and os.path.isfile(clean_name):
+                spec = BenchmarkSpec.from_yaml(clean_name)
+                return NativeBenchmark(spec, seed=seed, batch_size=batch_size)
+            if yaml_suffix or os.path.exists(clean_name):
+                raise BenchmarkError(f"Expected a YAML benchmark spec file, got '{name}'.")
 
-        # 2. Native registered benchmark (e.g., gsm8k)
-        if lower_name in cls._native_registry:
-            b_cls = cls._native_registry[lower_name]
-            return b_cls(seed=seed, max_new_tokens=max_new_tokens, batch_size=batch_size)
+            # 2. Native registered benchmark (e.g., gsm8k).
+            if lower_name in cls._native_registry:
+                b_cls = cls._native_registry[lower_name]
+                return b_cls(seed=seed, max_new_tokens=max_new_tokens, batch_size=batch_size)
 
         # 3. Dynamic LM Evaluation Harness task
         if LM_EVAL_AVAILABLE:
             try:
                 adapter = LMEvalBenchmarkAdapter(
-                    task_name=name,
+                    task_name=task_name,
                     num_fewshot=num_fewshot,
                     batch_size=batch_size,
                     seed=seed,
