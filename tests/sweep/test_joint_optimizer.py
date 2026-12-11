@@ -4,6 +4,7 @@ Unit tests for Joint Incremental Pruning Optimizer (JIPO) and Full Sweep Engine.
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+import pytest
 import torch
 import torch.nn as nn
 from transformers import PreTrainedModel, PretrainedConfig
@@ -67,6 +68,61 @@ class DummyModel(PreTrainedModel):
             last_hidden_state=hidden,
             hidden_states=hidden_states if output_hidden_states else None,
         )
+
+
+@pytest.mark.parametrize("loss", [None, float("nan"), float("inf"), -float("inf")])
+def test_joint_rejects_nonfinite_new_baseline(tmp_path, loss):
+    optimizer = JointIncrementalOptimizer(JointSweepConfig(output_dir=str(tmp_path)))
+    with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as screen, \
+         patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate") as evaluate:
+        screen.return_value = type("ScreenResult", (), {"loss": loss})()
+        with pytest.raises(ValueError, match="(?i)baseline screening loss"):
+            optimizer.run_baseline()
+        evaluate.assert_not_called()
+
+
+@pytest.mark.parametrize("loss", [None, float("nan"), float("inf"), -float("inf")])
+def test_joint_and_fallback_reject_nonfinite_candidates(tmp_path, loss):
+    cfg = JointSweepConfig(output_dir=str(tmp_path), pruning=JointPruningConfig(max_iterations=1, min_remaining_layers=2))
+    optimizer = JointIncrementalOptimizer(cfg)
+    optimizer.model = DummyModel(num_layers=4, hidden_size=32, intermediate_size=64)
+    optimizer.tokenizer = MagicMock()
+    optimizer.screening_samples = [MagicMock()]
+    optimizer.acceptance_samples = [MagicMock()]
+    optimizer.baseline_accuracy = 0.8
+    optimizer.baseline_loss = 1.0
+    optimizer.baseline_params = sum(p.numel() for p in optimizer.model.parameters())
+    optimizer.active_channels = {i: list(range(64)) for i in range(4)}
+    optimizer.cached_block_scores = [{"layer_idx": 1, "score": 0.05}]
+    optimizer.cached_flap_scores = {i: torch.ones(64) for i in range(4)}
+    optimizer.profiles_valid = True
+    with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as screen, \
+         patch("prunequest.sweep.optimizer.GSM8KEvaluator.evaluate") as evaluate:
+        screen.return_value = type("ScreenResult", (), {"loss": loss})()
+        optimizer.optimize(max_iterations=1)
+        evaluate.assert_not_called()
+        assert screen.call_count >= 2
+    assert optimizer.tracker.get_summary_metrics()["evaluations_saved_by_screening"] >= 2
+
+
+@pytest.mark.parametrize("loss", [None, float("nan"), float("inf"), -float("inf")])
+def test_joint_rejects_nonfinite_stored_baseline(tmp_path, loss):
+    optimizer = JointIncrementalOptimizer(JointSweepConfig(output_dir=str(tmp_path)))
+    optimizer.baseline_loss = 1.0
+    baseline = {"screening_loss": loss, "accuracy": 1.0, "params_after": 100}
+    with patch.object(optimizer.tracker, "get_baseline", return_value=baseline):
+        with pytest.raises(ValueError, match="(?i)baseline screening loss"):
+            optimizer.optimize(max_iterations=1)
+
+
+def test_zero_baseline_is_not_recomputed_on_candidate(tmp_path):
+    optimizer = JointIncrementalOptimizer(JointSweepConfig(output_dir=str(tmp_path)))
+    optimizer.baseline_loss = 0.0
+    optimizer.model = MagicMock()
+    optimizer.screening_samples = [MagicMock()]
+    with patch("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss") as screen:
+        assert optimizer._get_screening_loss_threshold() == optimizer.config.pruning.screening_loss_margin
+        screen.assert_not_called()
 
 
 def test_joint_state_manager_backup_restore():

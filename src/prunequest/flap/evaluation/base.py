@@ -17,3 +17,4 @@ class EvaluationResult:
     total_time_sec: float = 0.0
     tokens_per_sec: float = 0.0
     peak_vram_gb: float = 0.0
+    valid_samples: Optional[int] = None

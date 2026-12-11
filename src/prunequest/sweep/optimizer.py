@@ -5,6 +5,7 @@ Implements multi-fidelity joint width & depth pruning with adaptive fallback and
 
 from typing import Dict, Any, Optional, List
 import os
+import math
 import time
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer, AutoModelForCausalLM
@@ -185,7 +186,9 @@ class JointIncrementalOptimizer:
     def run_baseline(self) -> Dict[str, Any]:
         """Establishes the unpruned baseline for loss and the configured benchmark."""
         existing = self.tracker.get_baseline()
-        if existing and existing.get("screening_loss", 0.0) > 0.0:
+        if existing and (existing.get("screening_loss") is None or not math.isfinite(existing["screening_loss"])):
+            raise ValueError("Stored baseline screening loss must be finite")
+        if existing and existing.get("screening_loss", 0.0) >= 0.0:
             self.baseline_accuracy = existing["accuracy"]
             self.baseline_loss = existing.get("screening_loss", 0.0)
             self.baseline_params = existing.get("params_after", self.baseline_params)
@@ -198,6 +201,8 @@ class JointIncrementalOptimizer:
             self.model, self.tokenizer, self.screening_samples, device=dev,
             max_length=self.config.calibration.max_length,
         )
+        if screen_res.loss is None or not math.isfinite(screen_res.loss):
+            raise ValueError("Baseline screening loss must be finite")
         self.baseline_loss = screen_res.loss
 
         # Configured benchmark baseline
@@ -227,13 +232,8 @@ class JointIncrementalOptimizer:
 
     def _get_screening_loss_threshold(self) -> float:
         """Computes loss threshold based on positive baseline loss, factor, and margin."""
-        if self.baseline_loss <= 0.0 and self.screening_samples and self.model is not None:
-            dev = self.config.model.device
-            screen_res = ProxyScreeningEvaluator.evaluate_loss(
-                self.model, self.tokenizer, self.screening_samples, device=dev,
-                max_length=self.config.calibration.max_length,
-            )
-            self.baseline_loss = screen_res.loss
+        if self.baseline_loss is None or not math.isfinite(self.baseline_loss):
+            raise ValueError("Baseline screening loss must be finite")
         factor = self.config.pruning.screening_loss_factor
         margin = self.config.pruning.screening_loss_margin
         return (self.baseline_loss * factor) + margin
@@ -395,6 +395,8 @@ class JointIncrementalOptimizer:
         parent_id = "baseline"
 
         # Ensure unpruned baseline (loss and accuracy) is established
+        if self.baseline_loss is None or not math.isfinite(self.baseline_loss):
+            raise ValueError("Baseline screening loss must be finite")
         if not self.tracker.get_baseline():
             if self.baseline_loss > 0.0 and self.baseline_accuracy > 0.0:
                 record = {
@@ -425,6 +427,9 @@ class JointIncrementalOptimizer:
                 self.baseline_accuracy = base_rec.get("accuracy", self.baseline_accuracy)
                 self.baseline_loss = base_rec.get("screening_loss", self.baseline_loss)
                 self.baseline_params = base_rec.get("params_after", self.baseline_params)
+
+        if self.baseline_loss is None or not math.isfinite(self.baseline_loss):
+            raise ValueError("Baseline screening loss must be finite")
 
         if resume:
             latest = self.tracker.get_latest_accepted()
@@ -565,13 +570,13 @@ class JointIncrementalOptimizer:
                     max_length=self.config.calibration.max_length,
                 )
                 loss_thresh = self._get_screening_loss_threshold()
-                joint_cand.predicted_loss = max(screen_res.loss - self.baseline_loss, 0.0)
+                joint_cand.predicted_loss = max(screen_res.loss - self.baseline_loss, 0.0) if screen_res.loss is not None and math.isfinite(screen_res.loss) else float("inf")
 
-                if screen_res.loss <= loss_thresh:
+                if screen_res.loss is not None and math.isfinite(screen_res.loss) and screen_res.loss <= loss_thresh:
                     joint_passed_screen = True
                     console.print(f"   [green]✔ Passed Screening:[/green] Loss {screen_res.loss:.4f} <= threshold {loss_thresh:.4f}")
                 else:
-                    console.print(f"   [red]✘ Rejected by Screening:[/red] Loss {screen_res.loss:.4f} > threshold {loss_thresh:.4f} (saving expensive GSM8K evaluation)")
+                    console.print(f"   [red]✘ Rejected by Screening:[/red] Loss {screen_res.loss} is invalid or exceeds threshold {loss_thresh:.4f} (saving expensive GSM8K evaluation)")
                     self.tracker.record_screening_rejection_savings()
                     self.tracker.log_trial({
                         "trial_id": f"iter_{iteration}_joint_screen_reject",
@@ -582,11 +587,13 @@ class JointIncrementalOptimizer:
                         "params_after": sum(p.numel() for p in self.model.parameters()),
                         "params_removed": joint_cand.estimated_params_removed,
                         "param_retention_pct": (sum(p.numel() for p in self.model.parameters()) / self.baseline_params) * 100.0,
-                        "screening_loss": screen_res.loss,
+                        "screening_loss": screen_res.loss if screen_res.loss is not None and math.isfinite(screen_res.loss) else None,
                         "accuracy": 0.0,
                         "accuracy_retention_pct": 0.0,
                         "status": "rejected_screen",
-                        "rejection_reason": f"Screening loss {screen_res.loss:.3f} exceeded threshold {loss_thresh:.3f}",
+                        "rejection_reason": (f"Screening loss {screen_res.loss:.3f} exceeded threshold {loss_thresh:.3f}"
+                                             if screen_res.loss is not None and math.isfinite(screen_res.loss)
+                                             else "Screening loss is non-finite"),
                     })
                     # Revert joint candidate
                     JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
@@ -729,8 +736,8 @@ class JointIncrementalOptimizer:
                     )
                     loss_thresh = self._get_screening_loss_threshold()
 
-                    if alt_screen.loss > loss_thresh:
-                        console.print(f"      [red]✘ Rejected by Screening:[/red] Loss {alt_screen.loss:.4f} > threshold {loss_thresh:.4f}")
+                    if alt_screen.loss is None or not math.isfinite(alt_screen.loss) or alt_screen.loss > loss_thresh:
+                        console.print(f"      [red]✘ Rejected by Screening:[/red] Loss {alt_screen.loss} is invalid or exceeds threshold {loss_thresh:.4f}")
                         self.tracker.record_screening_rejection_savings()
                         JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
                         if alt.candidate_type == "block_only":

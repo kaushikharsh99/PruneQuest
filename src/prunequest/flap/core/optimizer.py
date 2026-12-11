@@ -4,6 +4,7 @@ Incremental FLAP-based structured pruning optimizer with transactional rollback.
 
 from typing import Dict, Any
 import os
+import math
 import time
 import shutil
 import gc
@@ -167,7 +168,9 @@ class FLAPOptimizer:
         existing = self.tracker.get_baseline()
         if existing:
             self.baseline_accuracy = existing["accuracy"]
-            self.baseline_loss = existing.get("screening_loss") or 0.0
+            self.baseline_loss = existing.get("screening_loss")
+            if self.baseline_loss is None or not math.isfinite(self.baseline_loss):
+                raise ValueError("Stored baseline screening loss must be finite; establish a new baseline")
             self.baseline_params = existing["params_after"]
             return existing
 
@@ -178,6 +181,10 @@ class FLAPOptimizer:
             samples=self.splits["screening"],
             device=self.config.model.device,
         )
+        if screen_res.loss is None or not math.isfinite(screen_res.loss):
+            raise ValueError(
+                f"Baseline screening loss is invalid: {screen_res.valid_samples}/{screen_res.total} valid samples"
+            )
         self.baseline_loss = screen_res.loss
 
         # Evaluate the configured development benchmark for the acceptance baseline.
@@ -299,7 +306,7 @@ class FLAPOptimizer:
 
             # Check if loss exploded
             loss_threshold = (self.baseline_loss * self.config.evaluation.screening_loss_factor) + self.config.evaluation.screening_loss_margin
-            if screen_res.loss > loss_threshold:
+            if screen_res.loss is None or not math.isfinite(screen_res.loss) or screen_res.loss > loss_threshold:
                 # Screening failed
                 PruningStateManager.restore_mlp_weights(self.model, backup, active_channels=self.active_channels)
                 del backup
@@ -311,15 +318,19 @@ class FLAPOptimizer:
                     "params_before": self.baseline_params,
                     "params_after": new_params,
                     "params_removed": self.baseline_params - new_params,
-                    "screening_loss": screen_res.loss,
-                    "screening_ppl": screen_res.perplexity,
+                    "screening_loss": screen_res.loss if screen_res.loss is not None and math.isfinite(screen_res.loss) else None,
+                    "screening_ppl": screen_res.perplexity if screen_res.perplexity is not None and math.isfinite(screen_res.perplexity) else None,
                     "accuracy": 0.0,
                     "num_correct": 0,
                     "sample_size": len(self.splits["screening"]),
                     "retention_pct": 0.0,
                     "elapsed_sec": screen_res.total_time_sec,
                     "status": "rejected_screening",
-                    "rejection_reason": f"Screening loss ({screen_res.loss:.3f}) exceeded threshold ({loss_threshold:.3f})",
+                    "rejection_reason": (
+                        f"Invalid screening loss ({screen_res.valid_samples}/{screen_res.total} valid samples)"
+                        if screen_res.loss is None or not math.isfinite(screen_res.loss)
+                        else f"Screening loss ({screen_res.loss:.3f}) exceeded threshold ({loss_threshold:.3f})"
+                    ),
                     "checkpoint_path": "",
                 }
                 self.tracker.log_candidate(rej_rec)

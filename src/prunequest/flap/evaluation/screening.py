@@ -52,12 +52,12 @@ class ProxyScreeningEvaluator:
                 # In standard HF CausalLM, passing labels=input_ids computes CE loss automatically
                 outputs = model(input_ids=input_ids, attention_mask=enc.get("attention_mask"), labels=input_ids)
                 loss_val = outputs.loss.item()
-                if not math.isnan(loss_val) and not math.isinf(loss_val):
+                if math.isfinite(loss_val):
                     total_loss += loss_val
                     sample_count += 1
 
-        avg_loss = (total_loss / max(sample_count, 1)) if sample_count > 0 else float("inf")
-        ppl = math.exp(min(avg_loss, 20.0))  # Cap to prevent overflow
+        avg_loss = total_loss / sample_count if sample_count and sample_count == len(samples) else float("inf")
+        ppl = math.exp(min(avg_loss, 20.0)) if math.isfinite(avg_loss) else float("inf")
         total_time = time.time() - start_time
 
         peak_vram = 0.0
@@ -72,4 +72,5 @@ class ProxyScreeningEvaluator:
             perplexity=ppl,
             total_time_sec=total_time,
             peak_vram_gb=peak_vram,
+            valid_samples=sample_count,
         )
