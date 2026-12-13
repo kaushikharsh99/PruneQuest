@@ -7,6 +7,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from prunequest.config import PruneQuestConfig
 from prunequest.recovery import RecoveryConfig, RecoveryTrainer
+from prunequest.recovery.trainer import PEFT_AVAILABLE
 
 
 class _TinyTokenizer:
@@ -46,7 +47,7 @@ def test_lora_recovery_and_merge():
 
     res = RecoveryTrainer.recover(model, tok, samples, cfg, device="cpu")
     assert res.steps_completed == 2
-    assert res.merged is True
+    assert res.merged is PEFT_AVAILABLE
     assert isinstance(res.model, LlamaForCausalLM)
     assert res.initial_loss > 0.0
     assert res.final_loss > 0.0
@@ -62,7 +63,7 @@ def test_distillation_recovery_with_teacher():
     res = RecoveryTrainer.recover(student, tok, samples, cfg, teacher_model=teacher, device="cpu")
     assert res.method == "distillation"
     assert res.steps_completed == 2
-    assert res.merged is True
+    assert res.merged is PEFT_AVAILABLE
 
 
 def test_config_includes_recovery():

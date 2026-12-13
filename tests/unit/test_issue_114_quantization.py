@@ -35,7 +35,8 @@ def test_export_quantized_bnb_4bit_mocked(tmp_path):
     mock_tok.return_value = {"input_ids": torch.tensor([[1, 2]])}
     mock_tok.decode.return_value = "The sum of 2 and 2 is 4"
 
-    with patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
+    with patch.object(QuantizedExporter, "_has_module", return_value=True), \
+         patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
          patch("transformers.AutoTokenizer.from_pretrained", return_value=mock_tok):
         res = QuantizedExporter.export_quantized(
             str(ckpt_dir),
