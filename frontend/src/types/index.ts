@@ -108,6 +108,16 @@ export interface StartOptimizationRequest {
   output_dir?: string;
   batch_size?: number;
   max_iterations?: number;
+  calibration_dataset?: string;
+  split?: string;
+  model_revision?: string;
+}
+
+export interface RunArtifactsResponse {
+  run_id: string;
+  resolved_config_yaml?: string | null;
+  history_csv?: string | null;
+  pareto_frontier_json?: string | null;
 }
 
 export type ActiveOptimization =

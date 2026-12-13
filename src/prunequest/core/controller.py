@@ -6,10 +6,11 @@ Fully decoupled from specific model families or benchmarks.
 import os
 import shutil
 import time
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Union, Callable
 import torch
 
 from prunequest.config import PruneQuestConfig
+from prunequest.events import EventBus, EventCategory, EventPhase, check_cancelled, emit_event
 from prunequest.exceptions import BenchmarkError
 from prunequest.models.base import BaseModelAdapter
 from prunequest.models.registry import ModelRegistry
@@ -41,9 +42,13 @@ class SearchController:
         constraints: Optional[ConstraintSuite] = None,
         tracker: Optional[ExperimentTracker] = None,
         exporter: Optional[CheckpointExporter] = None,
+        event_bus: Optional[EventBus] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ):
         self.config = config
         self.run_dir = config.output_dir
+        self.event_bus = event_bus
+        self.cancel_check = cancel_check
         self.tracker = tracker or ExperimentTracker(self.run_dir)
         self.exporter = exporter or CheckpointExporter(os.path.join(self.run_dir, "checkpoints"))
 
@@ -246,6 +251,7 @@ class SearchController:
         screen_samples = min(self.config.benchmark.screening_size, val_samples or self.config.benchmark.screening_size)
 
         while iteration < self.config.pruning.max_iterations:
+            check_cancelled(self.cancel_check)
             iteration += 1
 
             if self.config.pruning.time_budget_sec:
@@ -278,14 +284,58 @@ class SearchController:
             best_screen_score = -1.0
 
             # 3. Phase 1: Fast Screening across candidate pool
-            for cand in cands:
+            for cand_idx, cand in enumerate(cands, start=1):
+                check_cancelled(self.cancel_check)
                 layer_idx = cand.target_info["layer_idx"]
+                cand_desc = f"Remove layer {layer_idx}"
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_PROPOSED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": cand_idx,
+                        "max_candidates": len(cands),
+                        "candidate_id": cand.candidate_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_SCREENING_STARTED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": cand_idx,
+                        "candidate_id": cand.candidate_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 layer_backup = self.adapter.get_layers()[layer_idx]
                 layer_type_backup = self._get_layer_type(layer_idx)
 
                 prune_res = self.pruner.apply_pruning(self.adapter, cand)
                 if not prune_res.validation_passed:
                     self._rollback_layer(layer_idx, layer_backup, layer_type=layer_type_backup)
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": cand_idx,
+                            "candidate_id": cand.candidate_id,
+                            "passed": False,
+                            "loss": 0.0,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.ROLLBACK_COMPLETED,
+                        EventPhase.SCREENING,
+                        {"candidate_index": cand_idx, "candidate_id": cand.candidate_id, "operation_description": cand_desc},
+                        cancel_check=self.cancel_check,
+                    )
                     continue
 
                 screen_res = primary_bench.evaluate(
@@ -297,6 +347,19 @@ class SearchController:
                 )
 
                 self._rollback_layer(layer_idx, layer_backup, layer_type=layer_type_backup)
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": cand_idx,
+                        "candidate_id": cand.candidate_id,
+                        "passed": True,
+                        "accuracy": screen_res.accuracy,
+                        "loss": 1.0 - screen_res.accuracy,
+                    },
+                    cancel_check=self.cancel_check,
+                )
 
                 if screen_res.accuracy > best_screen_score:
                     best_screen_score = screen_res.accuracy
@@ -307,7 +370,20 @@ class SearchController:
                 break
 
             # 4. Phase 2: Full Development Benchmark Validation
+            check_cancelled(self.cancel_check)
             best_layer_idx = best_candidate.target_info["layer_idx"]
+            best_cand_desc = f"Remove layer {best_layer_idx}"
+            emit_event(
+                self.event_bus,
+                EventCategory.VALIDATION_STARTED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": iteration,
+                    "candidate_id": best_candidate.candidate_id,
+                    "operation_description": best_cand_desc,
+                },
+                cancel_check=self.cancel_check,
+            )
             best_layer_backup = self.adapter.get_layers()[best_layer_idx]
             best_layer_type_backup = self._get_layer_type(best_layer_idx)
             prune_res = self.pruner.apply_pruning(self.adapter, best_candidate)
@@ -331,6 +407,26 @@ class SearchController:
             iter_id = f"iter_{iteration}_{best_candidate.candidate_id}"
             parent_id = "baseline" if iteration == 1 else f"iter_{iteration-1}"
             retention_pct = (primary_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
+            compression_pct = (
+                ((self.baseline_params - prune_res.params_after) / self.baseline_params) * 100.0
+                if self.baseline_params
+                else 0.0
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.VALIDATION_COMPLETED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": iteration,
+                    "candidate_id": best_candidate.candidate_id,
+                    "accuracy": primary_res.accuracy,
+                    "accuracy_retention_pct": retention_pct,
+                    "compression_pct": compression_pct,
+                    "passed": all_passed,
+                    "peak_vram_gb": primary_res.peak_vram_gb,
+                },
+                cancel_check=self.cancel_check,
+            )
             acc_metrics = compute_accuracy_metrics(primary_res.correct, primary_res.total, baseline_acc=self.baseline_accuracy)
 
             if not all_passed:
@@ -339,6 +435,29 @@ class SearchController:
                 clean_gpu_memory(self.adapter.device)
 
                 fail_summary = "; ".join(f"{k}: {v['reason']}" for k, v in details.items() if not v["passed"])
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "reason": fail_summary,
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 rej_record = {
                     "iteration_id": iter_id,
                     "parent_id": parent_id,
@@ -369,6 +488,13 @@ class SearchController:
             # 5. Checkpoint Export
             self._ensure_disk_space()
             ckpt_name = f"checkpoint_layers_{remaining_layers}"
+            emit_event(
+                self.event_bus,
+                EventCategory.CHECKPOINT_EXPORT_STARTED,
+                EventPhase.CHECKPOINT,
+                {"candidate_index": iteration, "checkpoint_name": ckpt_name},
+                cancel_check=self.cancel_check,
+            )
             ckpt_dir = self.exporter.export(
                 adapter=self.adapter,
                 checkpoint_name=ckpt_name,
@@ -394,6 +520,36 @@ class SearchController:
             if not reload_ok:
                 self._rollback_layer(best_layer_idx, best_layer_backup, layer_type=best_layer_type_backup)
                 clean_gpu_memory(self.adapter.device)
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CHECKPOINT_REJECTED,
+                    EventPhase.CHECKPOINT,
+                    {"candidate_index": iteration, "checkpoint_path": ckpt_dir, "reason": reload_msg},
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.CHECKPOINT,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "reason": f"reload failed: {reload_msg}",
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.CHECKPOINT,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
 
                 rej_record = {
                     "iteration_id": iter_id,
@@ -450,6 +606,30 @@ class SearchController:
             self.tracker.log_generations(iter_id, val_split, primary_res.records)
             self.accepted_checkpoints.append(record)
             self.tracker.update_pareto_frontier(self.accepted_checkpoints)
+            emit_event(
+                self.event_bus,
+                EventCategory.CHECKPOINT_VERIFIED,
+                EventPhase.CHECKPOINT,
+                {"candidate_index": iteration, "checkpoint_path": ckpt_dir},
+                cancel_check=self.cancel_check,
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.CANDIDATE_ACCEPTED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": iteration,
+                    "candidate_id": best_candidate.candidate_id,
+                    "operation_description": record["operation_description"],
+                    "params_after": prune_res.params_after,
+                    "compression_pct": compression_pct,
+                    "accuracy": primary_res.accuracy,
+                    "accuracy_retention_pct": retention_pct,
+                    "checkpoint_path": ckpt_dir,
+                    "peak_vram_gb": primary_res.peak_vram_gb,
+                },
+                cancel_check=self.cancel_check,
+            )
 
             if progress_callback:
                 progress_callback(record)

@@ -2,15 +2,16 @@
 Incremental FLAP-based structured pruning optimizer with transactional rollback.
 """
 
-from typing import Dict, Any
+from typing import Dict, Any, Optional, Callable
 import os
 import time
 import shutil
 import gc
 import torch
 
+from prunequest.events import EventBus, EventCategory, EventPhase, check_cancelled, emit_event
 from prunequest.flap.config import FLAPConfig
-from prunequest.flap.models.registry import ModelRegistry
+from prunequest.models.registry import ModelRegistry
 from prunequest.flap.calibration.dataset import DatasetManager
 from prunequest.flap.calibration.collector import FLAPActivationCollector
 from prunequest.flap.metrics import FLAPMetricCalculator
@@ -19,8 +20,8 @@ from prunequest.flap.allocation import PruningAllocator
 from prunequest.flap.pruning.slicer import MLPSlicer
 from prunequest.flap.pruning.manager import PruningStateManager
 from prunequest.flap.evaluation.screening import ProxyScreeningEvaluator
-from prunequest.flap.export.exporter import CheckpointExporter
-from prunequest.flap.export.validator import CheckpointValidator
+from prunequest.export.checkpoint import CheckpointExporter
+from prunequest.export.validation import CheckpointValidator
 from prunequest.flap.core.tracker import ExperimentTracker
 from prunequest.benchmarks.base import EvaluationResult
 from prunequest.benchmarks.registry import BenchmarkRegistry
@@ -32,8 +33,15 @@ class FLAPOptimizer:
     Orchestrates the complete incremental FLAP pruning optimization loop.
     """
 
-    def __init__(self, config: FLAPConfig):
+    def __init__(
+        self,
+        config: FLAPConfig,
+        event_bus: Optional[EventBus] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ):
         self.config = config
+        self.event_bus = event_bus
+        self.cancel_check = cancel_check
         self.benchmark = BenchmarkRegistry.get_benchmark(
             config.evaluation.benchmark,
             seed=config.calibration.seed,
@@ -61,6 +69,7 @@ class FLAPOptimizer:
         )
         self.splits = None
         self.importance_scores: Dict[int, torch.Tensor] = {}
+        self.activation_means: Dict[int, torch.Tensor] = {}
         self.baseline_accuracy: float = 0.0
         self.baseline_loss: float = 0.0
         self.baseline_params: int = 0
@@ -129,8 +138,11 @@ class FLAPOptimizer:
         os.makedirs(calib_dir, exist_ok=True)
         scores_file = os.path.join(calib_dir, "importance_scores.pt")
 
+        means_file = os.path.join(calib_dir, "activation_means.pt")
         if os.path.exists(scores_file):
             self.importance_scores = torch.load(scores_file, map_location="cpu", weights_only=False)
+            if os.path.exists(means_file):
+                self.activation_means = torch.load(means_file, map_location="cpu", weights_only=False)
             return self.importance_scores
 
         collector = FLAPActivationCollector(device=self.config.model.device)
@@ -141,12 +153,17 @@ class FLAPOptimizer:
             max_length=self.config.calibration.max_length,
             batch_size=self.config.calibration.batch_size,
         )
+        self.activation_means = {
+            l_idx: s.mean.detach().cpu() for l_idx, s in stats.items() if getattr(s, "mean", None) is not None
+        }
 
         raw_scores = FLAPMetricCalculator.compute_all_scores(stats, metric=self.config.flap.metric)
         self.importance_scores = ScoreStandardizer.standardize_all(raw_scores, method=self.config.flap.standardization)
 
         # Save profiling artifacts
         torch.save(self.importance_scores, scores_file)
+        if self.activation_means:
+            torch.save(self.activation_means, means_file)
         manifest = {
             "dataset": self.config.calibration.dataset_name,
             "samples": len(self.splits["calibration"]),
@@ -259,6 +276,7 @@ class FLAPOptimizer:
                     self.active_channels = {k: list(v) for k, v in plan.keep_indices.items()}
 
         while current_ratio < self.config.pruning.maximum_total_ratio:
+            check_cancelled(self.cancel_check)
             if evaluations_count >= self.config.pruning.max_candidate_evaluations:
                 stopping_reason = "max_evaluations_reached"
                 break
@@ -275,6 +293,30 @@ class FLAPOptimizer:
             target_ratio = min(current_ratio + step_ratio, self.config.pruning.maximum_total_ratio)
             evaluations_count += 1
             cand_id = f"cand_step_{step_index+1}_ratio_{target_ratio:.4f}"
+            cand_desc = f"FLAP MLP width prune to {target_ratio * 100:.2f}%"
+            emit_event(
+                self.event_bus,
+                EventCategory.CANDIDATE_PROPOSED,
+                EventPhase.SCREENING,
+                {
+                    "candidate_index": evaluations_count,
+                    "max_candidates": self.config.pruning.max_candidate_evaluations,
+                    "candidate_id": cand_id,
+                    "operation_description": cand_desc,
+                },
+                cancel_check=self.cancel_check,
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.CANDIDATE_SCREENING_STARTED,
+                EventPhase.SCREENING,
+                {
+                    "candidate_index": evaluations_count,
+                    "candidate_id": cand_id,
+                    "operation_description": cand_desc,
+                },
+                cancel_check=self.cancel_check,
+            )
 
             # 1. Allocate pruning channels
             if self.config.flap.allocation == "uniform":
@@ -286,7 +328,13 @@ class FLAPOptimizer:
             backup = PruningStateManager.backup_mlp_weights(self.model, active_channels=self.active_channels)
 
             # 3. Physical slicing
-            _ = MLPSlicer.apply_plan(self.model, plan, active_channels=self.active_channels)
+            _ = MLPSlicer.apply_plan(
+                self.model,
+                plan,
+                active_channels=self.active_channels,
+                means=self.activation_means,
+                apply_bias_compensation=(self.config.flap.compensation == "bias"),
+            )
             new_params = self.adapter.count_parameters()
 
             # 4. Stage A: Proxy loss screening
@@ -299,11 +347,48 @@ class FLAPOptimizer:
 
             # Check if loss exploded
             loss_threshold = (self.baseline_loss * self.config.evaluation.screening_loss_factor) + self.config.evaluation.screening_loss_margin
-            if screen_res.loss > loss_threshold:
+            screen_passed = screen_res.loss <= loss_threshold
+            emit_event(
+                self.event_bus,
+                EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                EventPhase.SCREENING,
+                {
+                    "candidate_index": evaluations_count,
+                    "candidate_id": cand_id,
+                    "passed": screen_passed,
+                    "loss": screen_res.loss,
+                },
+                cancel_check=self.cancel_check,
+            )
+            if not screen_passed:
                 # Screening failed
                 PruningStateManager.restore_mlp_weights(self.model, backup, active_channels=self.active_channels)
                 del backup
                 gc.collect()
+                reason = f"Screening loss ({screen_res.loss:.3f}) exceeded threshold ({loss_threshold:.3f})"
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": evaluations_count,
+                        "candidate_id": cand_id,
+                        "reason": reason,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": evaluations_count,
+                        "candidate_id": cand_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 rej_rec = {
                     "candidate_id": cand_id,
                     "step_index": step_index + 1,
@@ -327,8 +412,40 @@ class FLAPOptimizer:
                 continue
 
             # 5. Stage B: Configured benchmark evaluation
+            check_cancelled(self.cancel_check)
+            emit_event(
+                self.event_bus,
+                EventCategory.VALIDATION_STARTED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": evaluations_count,
+                    "candidate_id": cand_id,
+                    "operation_description": cand_desc,
+                },
+                cancel_check=self.cancel_check,
+            )
             accept_res = self._evaluate_benchmark()
             retention_pct = (accept_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
+            compression_pct = (
+                ((self.baseline_params - new_params) / self.baseline_params) * 100.0
+                if self.baseline_params
+                else 0.0
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.VALIDATION_COMPLETED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": evaluations_count,
+                    "candidate_id": cand_id,
+                    "accuracy": accept_res.accuracy,
+                    "accuracy_retention_pct": retention_pct,
+                    "compression_pct": compression_pct,
+                    "passed": accept_res.accuracy >= min_required_acc,
+                    "peak_vram_gb": accept_res.peak_vram_gb,
+                },
+                cancel_check=self.cancel_check,
+            )
             print(f"\n[Candidate {cand_id}] Pruned: {target_ratio*100:.2f}% | Score: {accept_res.correct}/{accept_res.total} ({accept_res.accuracy*100:.2f}%) | Retention: {retention_pct:.2f}%\n")
 
             if accept_res.accuracy < min_required_acc:
@@ -336,6 +453,30 @@ class FLAPOptimizer:
                 PruningStateManager.restore_mlp_weights(self.model, backup, active_channels=self.active_channels)
                 del backup
                 gc.collect()
+                reason = f"Accuracy {accept_res.accuracy*100:.2f}% below retention threshold {min_required_acc*100:.2f}%"
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": evaluations_count,
+                        "candidate_id": cand_id,
+                        "reason": reason,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": evaluations_count,
+                        "candidate_id": cand_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 rej_rec = {
                     "candidate_id": cand_id,
                     "step_index": step_index + 1,
@@ -375,7 +516,14 @@ class FLAPOptimizer:
                 "method": "flap",
             }
             gc.collect()
-            ckpt_dir = CheckpointExporter.export(
+            emit_event(
+                self.event_bus,
+                EventCategory.CHECKPOINT_EXPORT_STARTED,
+                EventPhase.CHECKPOINT,
+                {"candidate_index": evaluations_count, "checkpoint_name": ckpt_name},
+                cancel_check=self.cancel_check,
+            )
+            ckpt_dir = CheckpointExporter.export_model(
                 model=self.model,
                 tokenizer=self.tokenizer,
                 output_dir=self.config.output_dir,
@@ -398,6 +546,36 @@ class FLAPOptimizer:
                 PruningStateManager.restore_mlp_weights(self.model, backup, active_channels=self.active_channels)
                 del backup
                 gc.collect()
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CHECKPOINT_REJECTED,
+                    EventPhase.CHECKPOINT,
+                    {"candidate_index": evaluations_count, "checkpoint_path": ckpt_dir, "reason": reload_msg},
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.CHECKPOINT,
+                    {
+                        "candidate_index": evaluations_count,
+                        "candidate_id": cand_id,
+                        "reason": f"Reload validation failed: {reload_msg}",
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.CHECKPOINT,
+                    {
+                        "candidate_index": evaluations_count,
+                        "candidate_id": cand_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 rej_rec = {
                     "candidate_id": cand_id,
                     "step_index": step_index,
@@ -440,6 +618,30 @@ class FLAPOptimizer:
                 "checkpoint_path": ckpt_dir,
             }
             self.tracker.log_candidate(acc_rec)
+            emit_event(
+                self.event_bus,
+                EventCategory.CHECKPOINT_VERIFIED,
+                EventPhase.CHECKPOINT,
+                {"candidate_index": evaluations_count, "checkpoint_path": ckpt_dir},
+                cancel_check=self.cancel_check,
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.CANDIDATE_ACCEPTED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": evaluations_count,
+                    "candidate_id": cand_id,
+                    "operation_description": cand_desc,
+                    "params_after": new_params,
+                    "compression_pct": compression_pct,
+                    "accuracy": accept_res.accuracy,
+                    "accuracy_retention_pct": retention_pct,
+                    "checkpoint_path": ckpt_dir,
+                    "peak_vram_gb": accept_res.peak_vram_gb,
+                },
+                cancel_check=self.cancel_check,
+            )
 
             # Promote to 'best'
             best_dir = os.path.join(self.config.output_dir, "checkpoints", "best")

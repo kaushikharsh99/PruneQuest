@@ -6,9 +6,10 @@ import {
   ArrowRight,
   RotateCcw,
   AlertCircle,
+  Trash2,
 } from 'lucide-react';
-import { RunDetailItem } from '../types';
-import { fetchRunDetails, fetchRunReport, resumeRun } from '../services/api';
+import { RunDetailItem, RunArtifactsResponse } from '../types';
+import { fetchRunDetails, fetchRunReport, fetchRunArtifacts, resumeRun, deleteRun } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
 
 const ReportMarkdown = React.lazy(() => import('../components/ReportMarkdown'));
@@ -26,6 +27,11 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
   const [copiedPath, setCopiedPath] = useState<boolean>(false);
   const [reportMarkdown, setReportMarkdown] = useState<string | null>(null);
   const [showMarkdownModal, setShowMarkdownModal] = useState<boolean>(false);
+  const [artifacts, setArtifacts] = useState<RunArtifactsResponse | null>(null);
+  const [activeArtifactTab, setActiveArtifactTab] = useState<'config' | 'history' | 'pareto'>('config');
+  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const pageSignal = useRef<AbortSignal | null>(null);
 
   useEffect(() => {
@@ -47,6 +53,12 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
     fetchRunReport(runId, signal)
       .then((data) => {
         if (!signal.aborted) setReportMarkdown(data.summary_markdown);
+      })
+      .catch(() => {});
+
+    fetchRunArtifacts(runId, signal)
+      .then((data) => {
+        if (!signal.aborted) setArtifacts(data);
       })
       .catch(() => {});
 
@@ -91,11 +103,26 @@ model = AutoModelForCausalLM.from_pretrained(
 
   const handleResume = async () => {
     const signal = pageSignal.current;
+    setActionError(null);
     try {
       const res = await resumeRun(runId);
       if (!signal?.aborted) onNavigate('running', res.run_id);
     } catch (e: any) {
-      if (!signal?.aborted) alert(`Could not resume: ${e.message}`);
+      if (!signal?.aborted) setActionError(`Could not resume: ${e.message}`);
+    }
+  };
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await deleteRun(runId);
+      onNavigate('library');
+    } catch (e: any) {
+      setActionError(`Could not delete run: ${e.message}`);
+      setConfirmDelete(false);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -126,6 +153,12 @@ model = AutoModelForCausalLM.from_pretrained(
 
   return (
     <div className="max-w-5xl mx-auto space-y-8">
+      {actionError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="font-semibold underline ml-4">Dismiss</button>
+        </div>
+      )}
       {/* Hero Completion Card */}
       <div className="bg-white border border-surface-border rounded-2xl p-8 shadow-sm space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -148,7 +181,34 @@ model = AutoModelForCausalLM.from_pretrained(
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {!confirmDelete ? (
+              <button
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-semibold px-3 py-2 rounded-xl transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Run</span>
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5">
+                <span className="text-xs font-medium text-rose-900">Delete run?</span>
+                <button
+                  onClick={handleDelete}
+                  disabled={deleting}
+                  className="bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold px-2.5 py-1 rounded-lg disabled:opacity-50"
+                >
+                  {deleting ? 'Deleting...' : 'Confirm'}
+                </button>
+                <button
+                  onClick={() => setConfirmDelete(false)}
+                  disabled={deleting}
+                  className="bg-white text-stone-700 border border-stone-200 text-xs font-semibold px-2 py-1 rounded-lg"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
             {details.resumable && (
               <button
                 onClick={handleResume}
@@ -269,6 +329,54 @@ model = AutoModelForCausalLM.from_pretrained(
           </pre>
         </div>
       </div>
+
+      {/* Inspectable Run Artifacts */}
+      {artifacts && (artifacts.resolved_config_yaml || artifacts.history_csv || artifacts.pareto_frontier_json) && (
+        <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-bold text-stone-900">Inspectable Run Artifacts</h2>
+            <div className="flex items-center gap-2">
+              {artifacts.resolved_config_yaml && (
+                <button
+                  onClick={() => setActiveArtifactTab('config')}
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg border ${
+                    activeArtifactTab === 'config' ? 'bg-sage-700 text-white border-sage-700' : 'bg-white text-stone-700 border-surface-border'
+                  }`}
+                >
+                  resolved_config.yaml
+                </button>
+              )}
+              {artifacts.history_csv && (
+                <button
+                  onClick={() => setActiveArtifactTab('history')}
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg border ${
+                    activeArtifactTab === 'history' ? 'bg-sage-700 text-white border-sage-700' : 'bg-white text-stone-700 border-surface-border'
+                  }`}
+                >
+                  history.csv
+                </button>
+              )}
+              {artifacts.pareto_frontier_json && (
+                <button
+                  onClick={() => setActiveArtifactTab('pareto')}
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg border ${
+                    activeArtifactTab === 'pareto' ? 'bg-sage-700 text-white border-sage-700' : 'bg-white text-stone-700 border-surface-border'
+                  }`}
+                >
+                  pareto_frontier.json
+                </button>
+              )}
+            </div>
+          </div>
+          <pre className="bg-surface-50 border border-surface-border rounded-xl p-4 text-xs font-mono text-stone-800 max-h-80 overflow-auto">
+            {activeArtifactTab === 'config'
+              ? artifacts.resolved_config_yaml || 'Not available'
+              : activeArtifactTab === 'history'
+                ? artifacts.history_csv || 'Not available'
+                : artifacts.pareto_frontier_json || 'Not available'}
+          </pre>
+        </div>
+      )}
 
       {/* Markdown Report Preview (if available) */}
       {reportMarkdown && (

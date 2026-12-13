@@ -199,17 +199,17 @@ class ModelInspector:
             # Match family adapter
             if model_type in ("qwen2", "qwen2.5"):
                 capability = CapabilityLevel.LEVEL_3_VERIFIED_PRUNING
-                supported_ops = ["layer_pruning", "block_influence_scoring"]
+                supported_ops = ["layer_pruning", "block_influence_scoring", "mlp_width_pruning", "attention_head_pruning"]
                 adapter_name = "qwen2"
                 notes.append("Tier 1 verified structural layer pruning and GSM8K evaluation support.")
             elif model_type in ("llama", "llama2", "llama3"):
                 capability = CapabilityLevel.LEVEL_3_VERIFIED_PRUNING
-                supported_ops = ["layer_pruning", "block_influence_scoring"]
+                supported_ops = ["layer_pruning", "block_influence_scoring", "mlp_width_pruning", "attention_head_pruning"]
                 adapter_name = "llama"
                 notes.append("Llama decoder family verified structural layer pruning support.")
             elif model_type in ("mistral", "zephyr"):
                 capability = CapabilityLevel.LEVEL_3_VERIFIED_PRUNING
-                supported_ops = ["layer_pruning", "block_influence_scoring"]
+                supported_ops = ["layer_pruning", "block_influence_scoring", "mlp_width_pruning", "attention_head_pruning"]
                 adapter_name = "mistral"
                 notes.append("Mistral decoder family verified structural layer pruning support.")
             elif model_type in ("gemma", "gemma2"):

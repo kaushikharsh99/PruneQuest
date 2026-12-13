@@ -195,6 +195,43 @@ def get_run_report(run_id: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.get("/{run_id}/artifacts")
+def get_run_artifacts(run_id: str):
+    """Retrieves inspectable run artifacts (resolved_config.yaml, history.csv, pareto_frontier.json)."""
+    run_dir, _ = _resolve_run(JobManager(), run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+
+    def _read_optional(rel_paths: list[str]) -> Optional[str]:
+        for rel in rel_paths:
+            candidate = run_dir / rel
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8")
+        return None
+
+    return {
+        "run_id": run_id,
+        "resolved_config_yaml": _read_optional(["resolved_config.yaml"]),
+        "history_csv": _read_optional(["history.csv", "iterations_summary.csv", "reports/history.csv"]),
+        "pareto_frontier_json": _read_optional(["pareto_frontier.json", "reports/pareto_frontier.json"]),
+    }
+
+
+@router.delete("/{run_id}")
+def delete_run(run_id: str):
+    """Deletes a completed/failed/interrupted run directory from disk."""
+    import shutil
+
+    mgr = JobManager()
+    run_dir, job = _resolve_run(mgr, run_id)
+    if job is not None and job.status in ("queued", "running", "cancelling"):
+        raise HTTPException(status_code=409, detail=f"Cannot delete active run '{run_id}' (status={job.status}).")
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    shutil.rmtree(run_dir)
+    return {"status": "deleted", "run_id": run_id}
+
+
 @router.post("/{run_id}/cancel")
 def cancel_run(run_id: str):
     """Requests safe cancellation of an active optimization run."""

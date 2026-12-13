@@ -129,3 +129,83 @@ class BaseBenchmark(ABC):
     ) -> EvaluationResult:
         """Run inference evaluation over the selected benchmark split."""
         pass
+
+
+def tokenize_left_padded_batch(tokenizer: PreTrainedTokenizer, prompts: List[str], device: str):
+    """Tokenize a prompt batch with left padding so generation starts at a uniform offset."""
+    pad_token = getattr(tokenizer, "pad_token", None) or getattr(tokenizer, "eos_token", None)
+    original_pad = getattr(tokenizer, "pad_token", None)
+    original_side = getattr(tokenizer, "padding_side", "right")
+    try:
+        if pad_token is not None and original_pad is None:
+            tokenizer.pad_token = pad_token
+        tokenizer.padding_side = "left"
+        return tokenizer(prompts, return_tensors="pt", padding=True).to(device)
+    finally:
+        tokenizer.padding_side = original_side
+        if original_pad is None and pad_token is not None:
+            tokenizer.pad_token = None
+
+
+def batched_generate_texts(
+    model: PreTrainedModel,
+    tokenizer: PreTrainedTokenizer,
+    prompts: List[str],
+    device: str,
+    batch_size: int = 1,
+    max_new_tokens: int = 512,
+    do_sample: bool = False,
+    temperature: Optional[float] = None,
+    oom_backoff: bool = True,
+) -> List[Tuple[str, int, float]]:
+    """
+    Generate completions for prompts in left-padded batches with optional OOM auto-backoff.
+    Returns list of (generated_text, num_generated_tokens, batch_elapsed_per_sample).
+    """
+    import time
+    import torch
+    from prunequest.reporting.metrics import clean_gpu_memory
+
+    results: List[Tuple[str, int, float]] = []
+    curr_bs = max(1, int(batch_size or 1))
+    idx = 0
+    total = len(prompts)
+    pad_id = (
+        getattr(tokenizer, "pad_token_id", None)
+        if getattr(tokenizer, "pad_token_id", None) is not None
+        else getattr(tokenizer, "eos_token_id", None)
+    )
+
+    while idx < total:
+        chunk = prompts[idx:idx + curr_bs]
+        try:
+            t0 = time.perf_counter()
+            if len(chunk) == 1:
+                gen_inputs = tokenizer(chunk[0], return_tensors="pt").to(device)
+            else:
+                gen_inputs = tokenize_left_padded_batch(tokenizer, chunk, device)
+            gen_kwargs: Dict[str, Any] = {
+                "max_new_tokens": max_new_tokens,
+                "do_sample": do_sample,
+                "pad_token_id": pad_id,
+            }
+            if do_sample and temperature is not None:
+                gen_kwargs["temperature"] = temperature
+            with torch.inference_mode():
+                outputs = model.generate(**gen_inputs, **gen_kwargs)
+            elapsed = time.perf_counter() - t0
+            prompt_width = gen_inputs["input_ids"].shape[1]
+            per_sample_time = elapsed / max(1, len(chunk))
+            for row_idx in range(len(chunk)):
+                gen_ids = outputs[row_idx][prompt_width:]
+                text = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
+                results.append((text, len(gen_ids), per_sample_time))
+            idx += len(chunk)
+        except RuntimeError as exc:
+            if oom_backoff and curr_bs > 1 and "out of memory" in str(exc).lower():
+                clean_gpu_memory(device)
+                curr_bs = max(1, curr_bs // 2)
+                continue
+            raise
+
+    return results

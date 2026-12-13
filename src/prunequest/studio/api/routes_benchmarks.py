@@ -5,6 +5,7 @@ Benchmark and Dataset inspection API routes for PruneQuest Studio.
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from prunequest.benchmarks.registry import BenchmarkRegistry
 from prunequest.datasets import DatasetInspector
 from prunequest.studio.schemas import BenchmarkInfo
 
@@ -54,8 +55,24 @@ class DatasetActionRequest(BaseModel):
 
 @router.get("/benchmarks", response_model=List[BenchmarkInfo])
 def get_benchmarks():
-    """Returns supported native benchmarks."""
-    return DEFAULT_BENCHMARKS
+    """Returns supported benchmarks dynamically from BenchmarkRegistry."""
+    known = {b.name: b for b in DEFAULT_BENCHMARKS}
+    result: List[BenchmarkInfo] = list(DEFAULT_BENCHMARKS)
+    try:
+        registered = BenchmarkRegistry.list_benchmarks()
+    except Exception:
+        registered = []
+    for name in registered:
+        if name not in known:
+            result.append(
+                BenchmarkInfo(
+                    name=name,
+                    description=f"Registered PruneQuest benchmark '{name}'",
+                    category="registered",
+                    recommended=False,
+                )
+            )
+    return result
 
 
 @router.post("/datasets/inspect")

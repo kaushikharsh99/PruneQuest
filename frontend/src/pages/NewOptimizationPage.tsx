@@ -49,6 +49,9 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const [batchSize, setBatchSize] = useState<number | undefined>(undefined);
   const [maxIterations, setMaxIterations] = useState<number | undefined>(undefined);
   const [outputDir, setOutputDir] = useState<string>('');
+  const [calibrationDataset, setCalibrationDataset] = useState<string>('');
+  const [metric, setMetric] = useState<string>('');
+  const [customSplit, setCustomSplit] = useState<string>('');
 
   // Catalog & Inspection State
   const [benchmarks, setBenchmarks] = useState<BenchmarkInfo[]>([]);
@@ -127,6 +130,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           output_dir: outputDir.trim() || undefined,
           batch_size: batchSize,
           max_iterations: maxIterations,
+          calibration_dataset: calibrationDataset.trim() || undefined,
+          metric: metric.trim() || undefined,
+          split: customSplit.trim() || undefined,
+          model_revision: modelRevision.trim() || undefined,
         };
         const plan = await runPreflight(req, controller.signal);
         if (!controller.signal.aborted) setPreflightPlan(plan);
@@ -155,6 +162,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     batchSize,
     maxIterations,
     outputDir,
+    calibrationDataset,
+    metric,
+    customSplit,
+    modelRevision,
   ]);
 
   const handleStartOptimization = async () => {
@@ -174,6 +185,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
         output_dir: outputDir.trim() || undefined,
         batch_size: batchSize,
         max_iterations: maxIterations,
+        calibration_dataset: calibrationDataset.trim() || undefined,
+        metric: metric.trim() || undefined,
+        split: customSplit.trim() || undefined,
+        model_revision: modelRevision.trim() || undefined,
       };
       const res = await startOptimization(req);
       onStartJob(res.run_id);
@@ -657,6 +672,39 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                     setMaxIterations(e.target.value ? parseInt(e.target.value) : undefined)
                   }
                   placeholder="Auto (based on preset)"
+                  className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">Calibration Dataset (Optional)</label>
+                <input
+                  type="text"
+                  value={calibrationDataset}
+                  onChange={(e) => setCalibrationDataset(e.target.value)}
+                  placeholder="e.g. wikitext or path/to/calib.jsonl"
+                  className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">Evaluation Metric (Optional)</label>
+                <input
+                  type="text"
+                  value={metric}
+                  onChange={(e) => setMetric(e.target.value)}
+                  placeholder="e.g. exact_match, math_verify, perplexity"
+                  className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">Dataset Split (Optional)</label>
+                <input
+                  type="text"
+                  value={customSplit}
+                  onChange={(e) => setCustomSplit(e.target.value)}
+                  placeholder="e.g. validation, test, dev"
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 />
               </div>

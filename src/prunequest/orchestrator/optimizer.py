@@ -20,7 +20,7 @@ from prunequest.orchestrator.strategy import PruningStrategy
 from prunequest.orchestrator.presets import OptimizationPreset, get_preset_config
 from prunequest.orchestrator.config_builder import AutoConfigBuilder
 from prunequest.orchestrator.preflight import PreflightChecker
-from prunequest.flap.export.validator import CheckpointValidator
+from prunequest.export.validation import CheckpointValidator
 from prunequest.events import EventBus, EventLogger, EventCategory, EventPhase, OptimizationEvent
 from prunequest.ui import LiveProgressDashboard, PlainProgressRenderer, JsonStreamRenderer
 from prunequest.runs import RunLock, RunManager
@@ -103,6 +103,9 @@ class UnifiedOptimizer:
         metric: Optional[str] = None,
         calibration_dataset: Optional[str] = None,
         resume_run_id: Optional[str] = None,
+        recover: bool = False,
+        recover_method: str = "lora",
+        recover_steps: int = 20,
     ) -> OptimizationResult:
         console = console or Console()
         start_time = time.time()
@@ -303,7 +306,7 @@ class UnifiedOptimizer:
 
             if resolved_strat == PruningStrategy.JOINT:
                 from prunequest.sweep.optimizer import JointIncrementalOptimizer
-                optimizer = JointIncrementalOptimizer(cfg)
+                optimizer = JointIncrementalOptimizer(cfg, event_bus=event_bus, cancel_check=cancel_check)
                 optimizer.initialize()
                 event_bus.emit(
                     EventCategory.MODEL_LOADED,
@@ -331,7 +334,7 @@ class UnifiedOptimizer:
 
             elif resolved_strat == PruningStrategy.FLAP:
                 from prunequest.flap.core.optimizer import FLAPOptimizer
-                optimizer = FLAPOptimizer(cfg)
+                optimizer = FLAPOptimizer(cfg, event_bus=event_bus, cancel_check=cancel_check)
                 optimizer.initialize()
                 event_bus.emit(
                     EventCategory.MODEL_LOADED,
@@ -357,7 +360,7 @@ class UnifiedOptimizer:
 
             elif resolved_strat == PruningStrategy.BLOCK:
                 from prunequest.core.controller import SearchController
-                controller = SearchController(cfg)
+                controller = SearchController(cfg, event_bus=event_bus, cancel_check=cancel_check)
                 event_bus.emit(EventCategory.MODEL_LOADED, EventPhase.MODEL_LOADING)
                 event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
                 baseline = controller.tracker.get_baseline() if resume_run_id is not None else None
@@ -450,6 +453,57 @@ class UnifiedOptimizer:
         else:
             canonical_best = None
 
+        recovery_summary: Optional[Dict[str, Any]] = None
+        if recover and canonical_best and os.path.exists(canonical_best) and not interrupted:
+            try:
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+                from prunequest.benchmarks.registry import BenchmarkRegistry
+                from prunequest.export.checkpoint import CheckpointExporter
+                from prunequest.recovery import RecoveryConfig, RecoveryTrainer
+
+                pre_ret_pct = round((final_acc / base_acc) * 100.0, 2) if base_acc > 0 else 100.0
+                rec_bench = BenchmarkRegistry.get_benchmark(benchmark, seed=getattr(getattr(cfg, "benchmark", None), "seed", 42))
+                rec_splits = rec_bench.load_data()
+                rec_samples = rec_splits.get("recovery_reserved") or rec_splits.get("calibration") or []
+                if rec_samples:
+                    rec_tok = AutoTokenizer.from_pretrained(canonical_best, trust_remote_code=False)
+                    rec_model = AutoModelForCausalLM.from_pretrained(canonical_best, trust_remote_code=False)
+                    rec_cfg = RecoveryConfig(enabled=True, method=recover_method, max_steps=recover_steps)
+                    rec_res = RecoveryTrainer.recover(
+                        model=rec_model,
+                        tokenizer=rec_tok,
+                        samples=rec_samples,
+                        config=rec_cfg,
+                        device=resolved_dev,
+                    )
+                    CheckpointExporter.export_model(
+                        model=rec_res.model,
+                        tokenizer=rec_tok,
+                        output_dir=run_dir,
+                        checkpoint_name="best_recovered",
+                        metadata={"recovery_method": rec_res.method, "steps": rec_res.steps_completed},
+                    )
+                    rec_bench_res = rec_bench.evaluate(
+                        model=rec_res.model,
+                        tokenizer=rec_tok,
+                        split_name="dev" if "dev" in rec_splits else "smoke",
+                        max_samples=len(rec_splits.get("dev") or rec_splits.get("smoke") or []),
+                        device=resolved_dev,
+                    )
+                    final_acc = rec_bench_res.accuracy
+                    post_ret_pct = round((final_acc / base_acc) * 100.0, 2) if base_acc > 0 else 100.0
+                    recovery_summary = {
+                        "method": rec_res.method,
+                        "steps_completed": rec_res.steps_completed,
+                        "initial_loss": rec_res.initial_loss,
+                        "final_loss": rec_res.final_loss,
+                        "merged": rec_res.merged,
+                        "pre_recovery_retention_pct": pre_ret_pct,
+                        "post_recovery_retention_pct": post_ret_pct,
+                    }
+            except Exception as rec_exc:
+                recovery_summary = {"error": str(rec_exc)}
+
         # Step 5: Save manifest.json (Schema v2) and results.json
         params_pruned = max(0, int(orig_params - final_params))
         comp_ratio = round(final_params / orig_params, 4) if orig_params > 0 else 1.0
@@ -478,6 +532,8 @@ class UnifiedOptimizer:
             "elapsed_time_sec": elapsed_sec,
             "stopping_reason": raw_res.get("stopping_reason"),
         }
+        if recovery_summary is not None:
+            results_data["recovery"] = recovery_summary
 
         if "dataset" in run_metadata:
             results_data["dataset"] = run_metadata["dataset"]

@@ -114,3 +114,35 @@ class ModelRegistry:
             device=device,
             torch_dtype=torch_dtype,
         )
+
+    @classmethod
+    def resolve_adapter_class(
+        cls,
+        model_id_or_path: str,
+        trust_remote_code: bool = False,
+    ) -> Type[BaseModelAdapter]:
+        """Resolve the adapter class for a model without loading weights."""
+        try:
+            from transformers import AutoConfig
+            cfg = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code)
+            model_type = str(getattr(cfg, "model_type", "")).lower()
+            if model_type in cls._registry:
+                return cls._registry[model_type]
+        except Exception:
+            pass
+        return cls.get_adapter(model_id_or_path=model_id_or_path).__class__
+
+    @classmethod
+    def create_adapter(
+        cls,
+        model_id_or_path: str,
+        device: str = "cuda:0",
+        torch_dtype: str = "bfloat16",
+        trust_remote_code: bool = False,
+    ) -> BaseModelAdapter:
+        """Alias for get_adapter() for FLAP/JIPO callers."""
+        return cls.get_adapter(
+            model_id_or_path=model_id_or_path,
+            device=device,
+            torch_dtype=torch_dtype,
+        )

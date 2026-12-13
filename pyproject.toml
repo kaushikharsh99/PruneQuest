@@ -57,6 +57,13 @@ studio = [
     "uvicorn[standard]>=0.23.0",
     "sse-starlette>=1.6.0",
 ]
+recovery = [
+    "peft>=0.10.0",
+]
+quantization = [
+    "bitsandbytes>=0.43.0",
+    "optimum>=1.19.0",
+]
 
 [project.scripts]
 prunequest = "prunequest.cli:app"

@@ -7,7 +7,7 @@ forward pass, and text generation in an isolated Python interpreter.
 import os
 import sys
 import subprocess
-from typing import Tuple
+from typing import Tuple, Optional
 
 
 class SubprocessValidator:
@@ -17,7 +17,14 @@ class SubprocessValidator:
     """
 
     @classmethod
-    def _run_validation_script(cls, checkpoint_dir: str, device: str, timeout_sec: int) -> Tuple[bool, str]:
+    def _run_validation_script(
+        cls,
+        checkpoint_dir: str,
+        device: str,
+        timeout_sec: int,
+        max_new_tokens: int = 10,
+        prompt: str = "The sum of 10 and 20 is",
+    ) -> Tuple[bool, str]:
         verification_script = f"""
 import os, sys, json
 try:
@@ -26,6 +33,8 @@ try:
 
     path = {repr(checkpoint_dir)}
     dev = '{device}'
+    prompt = {repr(prompt)}
+    max_tokens = {int(max_new_tokens)}
 
     # 1. Config Validation
     config = AutoConfig.from_pretrained(path)
@@ -48,7 +57,6 @@ try:
             raise ValueError(f"Weight tensor '{{name}}' contains NaN or Inf values")
 
     # 5. Forward Pass Logits Check
-    prompt = "The sum of 10 and 20 is"
     inputs = tokenizer(prompt, return_tensors='pt').to(dev)
     with torch.no_grad():
         outputs = model(**inputs)
@@ -58,7 +66,7 @@ try:
 
     # 6. Response Generation Check
     with torch.no_grad():
-        out = model.generate(**inputs, max_new_tokens=10, do_sample=False)
+        out = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
     text = tokenizer.decode(out[0], skip_special_tokens=True)
     if not text:
         raise ValueError("Model generated empty response")
@@ -107,16 +115,46 @@ except Exception as e:
         checkpoint_dir: str,
         device: str = "cpu",
         timeout_sec: int = 120,
+        max_new_tokens: int = 10,
+        prompt: str = "The sum of 10 and 20 is",
     ) -> Tuple[bool, str]:
         if not os.path.exists(checkpoint_dir):
             return False, f"Directory does not exist: {checkpoint_dir}"
 
-        ok, msg = cls._run_validation_script(checkpoint_dir, device, timeout_sec)
+        ok, msg = cls._run_validation_script(
+            checkpoint_dir, device, timeout_sec, max_new_tokens=max_new_tokens, prompt=prompt
+        )
         # If GPU validation encountered CUDA out of memory due to process contention, fallback to CPU
         if not ok and ("out of memory" in msg.lower() or "cuda" in msg.lower()) and device != "cpu":
-            fallback_ok, fallback_msg = cls._run_validation_script(checkpoint_dir, "cpu", timeout_sec)
+            fallback_ok, fallback_msg = cls._run_validation_script(
+                checkpoint_dir, "cpu", timeout_sec, max_new_tokens=max_new_tokens, prompt=prompt
+            )
             if fallback_ok:
                 return True, f"{fallback_msg} (validated on CPU fallback due to GPU memory contention)"
             return False, fallback_msg
 
         return ok, msg
+
+
+class CheckpointValidator:
+    """
+    Unified alias for SubprocessValidator with FLAP/JIPO-compatible validate() signature.
+    """
+
+    @classmethod
+    def validate(
+        cls,
+        checkpoint_dir: str,
+        timeout_sec: int = 120,
+        max_new_tokens: int = 5,
+        prompt: str = "The sum of 10 and 20 is",
+        device: Optional[str] = None,
+        **kwargs,
+    ) -> Tuple[bool, str]:
+        return SubprocessValidator.validate_checkpoint(
+            checkpoint_dir=checkpoint_dir,
+            device=device or "cpu",
+            timeout_sec=timeout_sec,
+            max_new_tokens=max_new_tokens,
+            prompt=prompt,
+        )

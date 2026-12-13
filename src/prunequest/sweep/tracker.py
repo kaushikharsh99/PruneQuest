@@ -7,6 +7,9 @@ from typing import Dict, Any, List, Optional
 import os
 import sqlite3
 import time
+from datetime import datetime, timezone
+
+from prunequest.core.tracking import ensure_iterations_schema
 
 
 class JointExperimentTracker:
@@ -34,6 +37,7 @@ class JointExperimentTracker:
 
     def _init_db(self):
         with sqlite3.connect(self.db_path) as conn:
+            ensure_iterations_schema(conn)
             cursor = conn.cursor()
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS trials (
@@ -86,6 +90,7 @@ class JointExperimentTracker:
         self.benchmark_name = benchmark_name
         self.metric_name = metric_name
         with sqlite3.connect(self.db_path) as conn:
+            ensure_iterations_schema(conn)
             cursor = conn.cursor()
             cursor.execute(
                 "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark', ?)",
@@ -127,6 +132,7 @@ class JointExperimentTracker:
         record.setdefault("benchmark_metric", self.metric_name)
         self.records.append(record)
         with sqlite3.connect(self.db_path) as conn:
+            ensure_iterations_schema(conn)
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT OR REPLACE INTO trials (
@@ -155,6 +161,44 @@ class JointExperimentTracker:
                 time.time(),
                 record.get("benchmark"),
                 record.get("benchmark_metric"),
+            ))
+            # Mirror into canonical `iterations` table for UnifiedReportGenerator parity
+            now_iso = datetime.now(timezone.utc).isoformat()
+            trial_id = record.get("trial_id", f"trial_{len(self.records)}")
+            cursor.execute("""
+                INSERT OR REPLACE INTO iterations (
+                    iteration_id, experiment_name, parent_id, pruning_type,
+                    operation_description, params_before, params_after,
+                    params_removed, param_retention_pct, stage, sample_size,
+                    num_correct, accuracy, accuracy_ci_lower, accuracy_ci_upper,
+                    accuracy_retention_pct, tokens_per_sec, peak_vram_gb,
+                    elapsed_time_sec, status, rejection_reason, checkpoint_path,
+                    timestamp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                trial_id,
+                "jipo",
+                record.get("parent_id", "baseline"),
+                record.get("action_type", "joint"),
+                record.get("operation_description", f"{record.get('action_type', 'joint')} iter {record.get('iteration', 0)}"),
+                record.get("params_before", 0),
+                record.get("params_after", 0),
+                record.get("params_removed", 0),
+                record.get("param_retention_pct", 100.0),
+                "validation",
+                0,
+                0,
+                record.get("accuracy", 0.0),
+                0.0,
+                0.0,
+                record.get("accuracy_retention_pct", 100.0),
+                0.0,
+                0.0,
+                float(record.get("elapsed_time_sec", 0.0)),
+                record.get("status", "pending"),
+                str(record.get("rejection_reason", "")),
+                str(record.get("checkpoint_path", "")),
+                now_iso,
             ))
             conn.commit()
 

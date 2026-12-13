@@ -25,6 +25,8 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
   const [events, setEvents] = useState<OptimizationEventPayload[]>([]);
   const [connected, setConnected] = useState<boolean>(false);
   const [cancelling, setCancelling] = useState<boolean>(false);
+  const [confirmCancel, setConfirmCancel] = useState<boolean>(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -98,19 +100,47 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
   }, [runId]);
 
   const handleCancel = async () => {
-    if (!window.confirm('Request graceful stop? PruneQuest will safely preserve the best verified checkpoint so far.')) {
-      return;
-    }
     setCancelling(true);
+    setCancelError(null);
     try {
       await cancelRun(runId);
+      setConfirmCancel(false);
       loadDetails();
     } catch (e: any) {
-      alert(`Could not cancel: ${e.message}`);
+      setCancelError(`Could not cancel: ${e.message}`);
     } finally {
       setCancelling(false);
     }
   };
+
+  // Build live iteration rows and chart points from candidate/validation events
+  const iterationRows = events
+    .filter((ev) => {
+      const t = (ev.event_type || ev.category || '').toLowerCase();
+      return t === 'candidate_accepted' || t === 'candidate_rejected' || t === 'validation_completed';
+    })
+    .map((ev, i) => {
+      const t = (ev.event_type || ev.category || '').toLowerCase();
+      const p = ev.payload || {};
+      const comp = Number(p.compression_pct ?? 0);
+      const ret = Number(
+        p.accuracy_retention_pct ??
+          (p.accuracy_retention !== undefined
+            ? p.accuracy_retention <= 1.0
+              ? p.accuracy_retention * 100
+              : p.accuracy_retention
+            : 100.0)
+      );
+      return {
+        key: ev.event_id || i,
+        step: p.candidate_index ?? i + 1,
+        type: t,
+        op: p.operation_description || p.candidate_id || t,
+        compressionPct: comp,
+        retentionPct: ret,
+        status: t === 'candidate_accepted' ? 'accepted' : t === 'candidate_rejected' ? 'rejected' : (p.passed ? 'validated' : 'failed'),
+      };
+    });
 
   const isTerminal =
     runDetails?.status === 'completed' ||
@@ -179,15 +209,34 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
 
         {/* Action Buttons */}
         <div className="flex items-center gap-3">
-          {!isTerminal && (
+          {!isTerminal && !confirmCancel && (
             <button
-              onClick={handleCancel}
+              onClick={() => setConfirmCancel(true)}
               disabled={cancelling || runDetails?.status === 'cancelling'}
               className="inline-flex items-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-semibold px-4 py-2 rounded-xl transition-colors disabled:opacity-50"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
               <span>{cancelling ? 'Stopping...' : 'Stop Safely'}</span>
             </button>
+          )}
+          {!isTerminal && confirmCancel && (
+            <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5">
+              <span className="text-xs font-medium text-rose-900">Preserve best checkpoint & stop?</span>
+              <button
+                onClick={handleCancel}
+                disabled={cancelling}
+                className="bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold px-3 py-1 rounded-lg disabled:opacity-50"
+              >
+                {cancelling ? 'Stopping...' : 'Confirm Stop'}
+              </button>
+              <button
+                onClick={() => setConfirmCancel(false)}
+                disabled={cancelling}
+                className="bg-white hover:bg-stone-50 text-stone-700 border border-stone-200 text-xs font-semibold px-2.5 py-1 rounded-lg"
+              >
+                Keep Running
+              </button>
+            </div>
           )}
 
           {isTerminal && (
@@ -203,6 +252,12 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
       </div>
 
       {/* KPI Cards Grid */}
+      {cancelError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
+          <span>{cancelError}</span>
+          <button onClick={() => setCancelError(null)} className="font-semibold underline ml-4">Dismiss</button>
+        </div>
+      )}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
           <div className="flex items-center justify-between text-stone-400 text-xs uppercase mb-1">
@@ -264,6 +319,55 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
           </p>
         </div>
       </div>
+
+      {/* Live Compression vs Retention Chart & Iteration Table */}
+      {iterationRows.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white border border-surface-border rounded-2xl p-5 shadow-sm">
+            <h2 className="text-sm font-bold text-stone-900 mb-1">Compression vs Retention</h2>
+            <p className="text-xs text-stone-500 mb-3">Live trajectory across evaluated candidates</p>
+            <svg viewBox="0 0 320 160" className="w-full h-40 bg-surface-50 rounded-xl border border-surface-border">
+              <line x1="36" y1="130" x2="304" y2="130" stroke="#d6d3d1" strokeWidth="1" />
+              <line x1="36" y1="16" x2="36" y2="130" stroke="#d6d3d1" strokeWidth="1" />
+              <text x="8" y="24" fontSize="9" fill="#78716c">100%</text>
+              <text x="12" y="130" fontSize="9" fill="#78716c">0%</text>
+              <text x="145" y="150" fontSize="9" fill="#78716c">Compression %</text>
+              {iterationRows.map((pt) => {
+                const cx = 36 + Math.min(100, Math.max(0, pt.compressionPct)) * 2.6;
+                const cy = 130 - Math.min(105, Math.max(0, pt.retentionPct)) * 1.05;
+                const fill = pt.status === 'accepted' ? '#059669' : pt.status === 'rejected' ? '#e11d48' : '#0284c7';
+                return <circle key={pt.key} cx={cx} cy={cy} r="4.5" fill={fill} opacity="0.9" />;
+              })}
+            </svg>
+          </div>
+          <div className="bg-white border border-surface-border rounded-2xl p-5 shadow-sm overflow-x-auto">
+            <h2 className="text-sm font-bold text-stone-900 mb-1">Candidate Iterations</h2>
+            <p className="text-xs text-stone-500 mb-3">Accepted and rejected candidate evaluations</p>
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-surface-border text-stone-500">
+                  <th className="py-1.5 pr-2">Step</th>
+                  <th className="py-1.5 pr-2">Operation</th>
+                  <th className="py-1.5 pr-2">Pruned</th>
+                  <th className="py-1.5 pr-2">Retention</th>
+                  <th className="py-1.5">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {iterationRows.slice(-8).map((row) => (
+                  <tr key={row.key} className="border-b border-surface-border/60">
+                    <td className="py-1.5 pr-2 font-mono">{row.step}</td>
+                    <td className="py-1.5 pr-2 truncate max-w-[160px]">{row.op}</td>
+                    <td className="py-1.5 pr-2 font-mono">-{row.compressionPct.toFixed(1)}%</td>
+                    <td className="py-1.5 pr-2 font-mono">{row.retentionPct.toFixed(1)}%</td>
+                    <td className="py-1.5 capitalize font-semibold">{row.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Real-time Event Stream / Timeline */}
       <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-4">

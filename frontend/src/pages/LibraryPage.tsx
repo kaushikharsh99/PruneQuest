@@ -24,6 +24,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const [selectedForCompare, setSelectedForCompare] = useState<string[]>([]);
   const [comparisonResult, setComparisonResult] = useState<any | null>(null);
   const [comparing, setComparing] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,11 +58,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   }, [statusFilter]);
 
   const handleResume = async (runId: string) => {
+    setActionError(null);
     try {
       const res = await resumeRun(runId);
       onNavigate('running', res.run_id);
     } catch (e: any) {
-      alert(`Could not resume run: ${e.message}`);
+      setActionError(`Could not resume run: ${e.message}`);
     }
   };
 
@@ -80,11 +82,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const handleRunComparison = async () => {
     if (selectedForCompare.length !== 2) return;
     setComparing(true);
+    setActionError(null);
     try {
       const res = await compareRuns(selectedForCompare[0], selectedForCompare[1]);
       setComparisonResult(res);
     } catch (e: any) {
-      alert(`Comparison failed: ${e.message}`);
+      setActionError(`Comparison failed: ${e.message}`);
     } finally {
       setComparing(false);
     }
@@ -108,6 +111,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      {actionError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="font-semibold underline ml-4">Dismiss</button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

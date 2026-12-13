@@ -26,6 +26,8 @@ class JointPruningConfig(BaseModel):
     beam_width: int = Field(default=1, gt=0, description="Search beam width")
     screening_loss_factor: float = Field(default=2.5, gt=0.0, description="Screening loss multiplier threshold")
     screening_loss_margin: float = Field(default=0.8, ge=0.0, description="Screening loss additive margin")
+    enable_attention_pruning: bool = Field(default=False, description="Enable GQA attention head/KV-group pruning axis in JIPO")
+    attention_prune_step_ratio: float = Field(default=0.25, gt=0.0, le=0.75, description="Attention KV-group pruning step ratio")
 
 
 class JointSweepConfig(BaseModel):

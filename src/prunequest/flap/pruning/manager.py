@@ -49,6 +49,7 @@ class PruningStateManager:
                 "down_b": mlp.down_proj.bias.detach().cpu().clone() if mlp.down_proj.bias is not None else None,
             }
         backup["_config_intermediate_size"] = getattr(model.config, "intermediate_size", None)
+        backup["_config_mlp_bias"] = getattr(model.config, "mlp_bias", None)
         if active_channels is not None:
             backup["_active_channels"] = {k: list(v) for k, v in active_channels.items()}
         return backup
@@ -105,6 +106,8 @@ class PruningStateManager:
 
         if backup.get("_config_intermediate_size") is not None and hasattr(model.config, "intermediate_size"):
             model.config.intermediate_size = backup["_config_intermediate_size"]
+        if "_config_mlp_bias" in backup and backup["_config_mlp_bias"] is not None and hasattr(model.config, "mlp_bias"):
+            model.config.mlp_bias = backup["_config_mlp_bias"]
 
         if active_channels is not None and "_active_channels" in backup:
             active_channels.clear()

@@ -8,6 +8,7 @@ import torch.nn as nn
 from transformers import PreTrainedModel
 
 from prunequest.flap.allocation import AllocationPlan
+from prunequest.flap.compensation import BiasCompensator
 
 
 class MLPSlicer:
@@ -72,11 +73,15 @@ class MLPSlicer:
         model: PreTrainedModel,
         plan: AllocationPlan,
         active_channels: Optional[Dict[int, List[int]]] = None,
+        means: Optional[Dict[int, torch.Tensor]] = None,
+        apply_bias_compensation: bool = False,
     ) -> Dict[str, Any]:
         """
         Applies allocation plan across all layers in the model.
         If active_channels is provided, translates global original channel indices into
         relative positions within the currently sliced tensors to avoid index-out-of-bounds.
+        When apply_bias_compensation is True and means are provided, applies FLAP bias
+        compensation to down_proj before slicing and sets model.config.mlp_bias = True.
         """
         if hasattr(model, "model") and hasattr(model.model, "layers"):
             layers = model.model.layers
@@ -88,6 +93,7 @@ class MLPSlicer:
         total_removed_params = 0
         layer_sizes = {}
         new_active = {}
+        bias_compensated = False
 
         for l_idx, keep_idx in plan.keep_indices.items():
             if active_channels is not None and l_idx in active_channels:
@@ -96,8 +102,25 @@ class MLPSlicer:
                 relative_keep = [pos_map[orig_ch] for orig_ch in keep_idx if orig_ch in pos_map]
                 new_active[l_idx] = [curr_active[pos] for pos in relative_keep]
             else:
+                curr_active = None
                 relative_keep = keep_idx
                 new_active[l_idx] = list(keep_idx)
+
+            if apply_bias_compensation and means is not None and l_idx in means:
+                mlp = layers[l_idx].mlp
+                keep_set = set(relative_keep)
+                pruned_rel = [i for i in range(mlp.down_proj.in_features) if i not in keep_set]
+                if pruned_rel:
+                    layer_mean = means[l_idx]
+                    if curr_active is not None and layer_mean.shape[0] != mlp.down_proj.in_features:
+                        layer_mean = layer_mean[torch.tensor(curr_active, dtype=torch.long, device=layer_mean.device)]
+                    delta_b = BiasCompensator.compute_layer_compensation(
+                        mlp.down_proj.weight.data,
+                        layer_mean.to(device=mlp.down_proj.weight.device, dtype=mlp.down_proj.weight.dtype),
+                        pruned_rel,
+                    )
+                    if delta_b is not None and BiasCompensator.apply_compensation_to_layer(mlp.down_proj, delta_b):
+                        bias_compensated = True
 
             res = cls.slice_mlp(layers[l_idx].mlp, relative_keep)
             total_removed_params += res["params_removed"]
@@ -113,6 +136,8 @@ class MLPSlicer:
             uniform_size = list(sizes_set)[0]
             if hasattr(model.config, "intermediate_size"):
                 model.config.intermediate_size = uniform_size
+        if bias_compensated and hasattr(model.config, "mlp_bias"):
+            model.config.mlp_bias = True
 
         return {
             "total_params_removed": total_removed_params,

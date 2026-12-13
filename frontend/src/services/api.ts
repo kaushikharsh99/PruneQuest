@@ -11,6 +11,7 @@ import {
   StartOptimizationRequest,
   RunSummaryItem,
   RunDetailItem,
+  RunArtifactsResponse,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -179,4 +180,20 @@ export async function compareRuns(runA: string, runB: string): Promise<any> {
   const res = await fetch(`${BASE_URL}/runs/compare?run_a=${encodeURIComponent(runA)}&run_b=${encodeURIComponent(runB)}`);
   if (!res.ok) throw new Error('Failed to compare runs');
   return res.json();
+}
+
+export async function fetchRunArtifacts(runId: string, signal?: AbortSignal): Promise<RunArtifactsResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/artifacts`, { signal });
+  if (!res.ok) throw new Error(`Failed to fetch artifacts for run '${runId}'`);
+  return res.json();
+}
+
+export async function deleteRun(runId: string): Promise<void> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to delete run '${runId}'`);
+  }
 }

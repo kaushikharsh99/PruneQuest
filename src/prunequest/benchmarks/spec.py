@@ -14,7 +14,12 @@ from pydantic import BaseModel, Field
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer
 
-from prunequest.benchmarks.base import BaseBenchmark, BenchmarkSample, EvaluationResult
+from prunequest.benchmarks.base import (
+    BaseBenchmark,
+    BenchmarkSample,
+    EvaluationResult,
+    batched_generate_texts,
+)
 from prunequest.exceptions import BenchmarkError
 from prunequest.reporting.metrics import get_gpu_vram_allocated_gb, clean_gpu_memory
 
@@ -28,11 +33,13 @@ except ImportError:
 class DatasetFields(BaseModel):
     input: str = "question"
     target: str = "answer"
+    choices: Optional[str] = None
 
 
 class DatasetConfig(BaseModel):
     source: str = "huggingface"  # huggingface, json, jsonl, csv, parquet
     path: str
+    config_name: Optional[str] = None
     revision: Optional[str] = "main"
     fields: DatasetFields = Field(default_factory=DatasetFields)
     split_mapping: Dict[str, str] = Field(default_factory=lambda: {
@@ -93,25 +100,83 @@ class NativeBenchmark(BaseBenchmark):
         super().__init__(name=spec.name, seed=seed, batch_size=batch_size)
         self.spec = spec
         self.metric_name = spec.scoring.metric
-        self.metric_direction = "higher" if spec.scoring.higher_is_better else "lower"
+        if spec.scoring.metric.lower() == "perplexity":
+            self.metric_direction = "lower"
+            self.requires_generation = False
+        else:
+            self.metric_direction = "higher" if spec.scoring.higher_is_better else "lower"
         self._loaded_samples: Optional[Dict[str, List[BenchmarkSample]]] = None
 
-    def _extract_row_record(self, row: Dict[str, Any], idx: int, input_col: str, target_col: str) -> Dict[str, str]:
+    @staticmethod
+    def _normalize_chat_messages(raw_messages: Any) -> List[Dict[str, str]]:
+        normalized: List[Dict[str, str]] = []
+        if not isinstance(raw_messages, list):
+            return normalized
+        role_map = {"human": "user", "gpt": "assistant", "system": "system", "user": "user", "assistant": "assistant"}
+        for msg in raw_messages:
+            if not isinstance(msg, dict):
+                continue
+            raw_role = str(msg.get("role") or msg.get("from") or "user").lower()
+            role = role_map.get(raw_role, raw_role)
+            content = str(msg.get("content") if msg.get("content") is not None else msg.get("value", "")).strip()
+            if content:
+                normalized.append({"role": role, "content": content})
+        return normalized
+
+    def _extract_row_record(self, row: Dict[str, Any], idx: int, input_col: str, target_col: str) -> Dict[str, Any]:
         if input_col not in row:
             raise BenchmarkError(
                 f"Required input field '{input_col}' missing in dataset row {idx}. Available fields: {list(row.keys())}"
             )
-        if target_col not in row:
-            raise BenchmarkError(
-                f"Required target field '{target_col}' missing in dataset row {idx}. Available fields: {list(row.keys())}"
-            )
-        val_in = str(row[input_col]).strip() if row[input_col] is not None else ""
-        val_tgt = str(row[target_col]).strip() if row[target_col] is not None else ""
+        raw_in = row[input_col]
+        metadata: Dict[str, Any] = {}
+
+        # Nested chat (messages / conversations) support
+        if isinstance(raw_in, list) and raw_in and isinstance(raw_in[0], dict):
+            messages = self._normalize_chat_messages(raw_in)
+            if not messages:
+                raise BenchmarkError(f"Dataset row {idx} has empty chat messages in '{input_col}'.")
+            prompt_msgs = list(messages)
+            extracted_tgt = ""
+            if prompt_msgs and prompt_msgs[-1]["role"] == "assistant":
+                extracted_tgt = prompt_msgs.pop()["content"]
+            metadata["messages"] = prompt_msgs
+            val_in = "\n".join(f"{m['role']}: {m['content']}" for m in prompt_msgs).strip()
+            if target_col in row and row[target_col] is not None and target_col != input_col:
+                val_tgt = str(row[target_col]).strip()
+            else:
+                val_tgt = extracted_tgt
+        else:
+            if target_col not in row:
+                raise BenchmarkError(
+                    f"Required target field '{target_col}' missing in dataset row {idx}. Available fields: {list(row.keys())}"
+                )
+            val_in = str(raw_in).strip() if raw_in is not None else ""
+            raw_tgt = row[target_col]
+            val_tgt = str(raw_tgt).strip() if raw_tgt is not None else ""
+
+        # Multiple-choice (choices / options) support
+        choices_col = self.spec.dataset.fields.choices
+        for candidate_col in ([choices_col] if choices_col else []) + ["choices", "options"]:
+            if candidate_col and candidate_col in row and row[candidate_col] is not None:
+                raw_choices = row[candidate_col]
+                if isinstance(raw_choices, dict) and "text" in raw_choices:
+                    choices_list = [str(c) for c in raw_choices["text"]]
+                elif isinstance(raw_choices, (list, tuple)):
+                    choices_list = [str(c) for c in raw_choices]
+                else:
+                    choices_list = []
+                if choices_list:
+                    metadata["choices"] = choices_list
+                    if val_tgt.isdigit() and 0 <= int(val_tgt) < len(choices_list):
+                        val_tgt = chr(ord("A") + int(val_tgt))
+                break
+
         if not val_in:
             raise BenchmarkError(f"Dataset row {idx} has empty input field '{input_col}'. Malformed samples cannot be used.")
-        if not val_tgt:
+        if not val_tgt and self.spec.scoring.metric.lower() != "perplexity":
             raise BenchmarkError(f"Dataset row {idx} has empty target field '{target_col}'. Malformed samples cannot be used.")
-        return {"id": str(idx), "input": val_in, "target": val_tgt}
+        return {"id": str(idx), "input": val_in, "target": val_tgt, "metadata": metadata}
 
     def load_data(
         self,
@@ -134,7 +199,10 @@ class NativeBenchmark(BaseBenchmark):
         if source == "huggingface":
             from datasets import load_dataset
             try:
-                ds = load_dataset(path, revision=self.spec.dataset.revision)
+                load_kwargs: Dict[str, Any] = {"revision": self.spec.dataset.revision}
+                if self.spec.dataset.config_name:
+                    load_kwargs["name"] = self.spec.dataset.config_name
+                ds = load_dataset(path, **load_kwargs)
             except Exception as e:
                 raise BenchmarkError(f"Failed to load Hugging Face dataset '{path}': {e}") from e
 
@@ -169,15 +237,15 @@ class NativeBenchmark(BaseBenchmark):
                             f"calibration ({calibration_size}) + screening ({screening_size}) partitions."
                         )
 
-                    calib_samples = [BenchmarkSample(id=f"train_{r['id']}", question=r["input"], gold_answer=r["target"]) for r in train_records[:calibration_size]]
-                    screen_samples = [BenchmarkSample(id=f"train_{r['id']}", question=r["input"], gold_answer=r["target"]) for r in train_records[calibration_size:min_train_needed]]
+                    calib_samples = [BenchmarkSample(id=f"train_{r['id']}", question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {})) for r in train_records[:calibration_size]]
+                    screen_samples = [BenchmarkSample(id=f"train_{r['id']}", question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {})) for r in train_records[calibration_size:min_train_needed]]
 
                     dev_len = min(len(val_records), dev_size)
                     if dev_len == 0:
                         raise BenchmarkError(f"Validation split '{val_sp}' is empty.")
-                    dev_samples = [BenchmarkSample(id=f"val_{r['id']}", question=r["input"], gold_answer=r["target"]) for r in val_records[:dev_len]]
+                    dev_samples = [BenchmarkSample(id=f"val_{r['id']}", question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {})) for r in val_records[:dev_len]]
                     smoke_samples = dev_samples[:min(dev_len, smoke_size)]
-                    test_samples = [BenchmarkSample(id=f"test_{r['id']}", question=r["input"], gold_answer=r["target"]) for r in test_records]
+                    test_samples = [BenchmarkSample(id=f"test_{r['id']}", question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {})) for r in test_records]
 
                     self._loaded_samples = {
                         "calibration": calib_samples,
@@ -215,7 +283,7 @@ class NativeBenchmark(BaseBenchmark):
             raise BenchmarkError(f"Unsupported dataset source '{source}'")
 
         samples = [
-            BenchmarkSample(id=r["id"], question=r["input"], gold_answer=r["target"])
+            BenchmarkSample(id=r["id"], question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {}))
             for r in raw_records
         ]
 
@@ -254,6 +322,108 @@ class NativeBenchmark(BaseBenchmark):
         }
         return self._loaded_samples
 
+    def format_prompt(self, tokenizer: PreTrainedTokenizer, sample: BenchmarkSample) -> str:
+        meta = sample.metadata or {}
+        if "messages" in meta and meta["messages"]:
+            messages = list(meta["messages"])
+            if self.spec.task.system_prompt and messages[0].get("role") != "system":
+                messages.insert(0, {"role": "system", "content": self.spec.task.system_prompt})
+            if self.spec.task.use_chat_template and hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+                return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            return "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+
+        prompt_text = self.spec.task.prompt_template.replace("{{ input }}", sample.question)
+        choices = meta.get("choices")
+        if choices:
+            formatted_choices = "\n".join(f"{chr(ord('A') + i)}. {c}" for i, c in enumerate(choices))
+            if "{{ choices }}" in prompt_text:
+                prompt_text = prompt_text.replace("{{ choices }}", formatted_choices)
+            else:
+                prompt_text = f"{prompt_text}\n\nChoices:\n{formatted_choices}\nAnswer:"
+
+        if self.spec.task.use_chat_template and hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+            messages = []
+            if self.spec.task.system_prompt:
+                messages.append({"role": "system", "content": self.spec.task.system_prompt})
+            messages.append({"role": "user", "content": prompt_text})
+            return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        return prompt_text
+
+    def _evaluate_perplexity(
+        self,
+        model: PreTrainedModel,
+        tokenizer: PreTrainedTokenizer,
+        samples: List[BenchmarkSample],
+        device: str,
+    ) -> EvaluationResult:
+        import time
+        start_time = time.time()
+        prompts = [self.format_prompt(tokenizer, s) for s in samples]
+        curr_bs = max(1, int(getattr(self, "batch_size", 1) or 1))
+        total_nll = 0.0
+        total_tokens = 0
+        records: List[Dict[str, Any]] = []
+
+        pad_token = getattr(tokenizer, "pad_token", None) or getattr(tokenizer, "eos_token", None)
+        original_pad = getattr(tokenizer, "pad_token", None)
+        if pad_token is not None and original_pad is None:
+            tokenizer.pad_token = pad_token
+
+        try:
+            idx = 0
+            while idx < len(prompts):
+                chunk_prompts = prompts[idx:idx + curr_bs]
+                chunk_samples = samples[idx:idx + curr_bs]
+                try:
+                    enc = tokenizer(chunk_prompts, return_tensors="pt", padding=True, truncation=True).to(device)
+                    input_ids = enc["input_ids"]
+                    attention_mask = enc["attention_mask"]
+                    labels = input_ids.clone()
+                    labels[attention_mask == 0] = -100
+                    with torch.inference_mode():
+                        outputs = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+                    valid_tokens = int((labels[:, 1:] != -100).sum().item()) if input_ids.shape[1] > 1 else 0
+                    if valid_tokens > 0:
+                        batch_loss = float(outputs.loss.item())
+                        total_nll += batch_loss * valid_tokens
+                        total_tokens += valid_tokens
+                        batch_ppl = math.exp(min(batch_loss, 50.0))
+                    else:
+                        batch_ppl = 0.0
+                    for s, p in zip(chunk_samples, chunk_prompts):
+                        records.append({
+                            "sample_id": s.id,
+                            "prompt": p,
+                            "gold_answer": s.gold_answer,
+                            "perplexity": batch_ppl,
+                            "is_correct": True,
+                        })
+                    idx += len(chunk_prompts)
+                except RuntimeError as exc:
+                    if curr_bs > 1 and "out of memory" in str(exc).lower():
+                        clean_gpu_memory(device)
+                        curr_bs = max(1, curr_bs // 2)
+                        continue
+                    raise
+        finally:
+            if original_pad is None and pad_token is not None:
+                tokenizer.pad_token = None
+
+        avg_nll = (total_nll / total_tokens) if total_tokens > 0 else 0.0
+        ppl = math.exp(min(avg_nll, 50.0)) if total_tokens > 0 else 0.0
+        elapsed = time.time() - start_time
+        peak_vram = get_gpu_vram_allocated_gb(device)
+        return EvaluationResult(
+            total=len(samples),
+            correct=0,
+            accuracy=ppl,
+            records=records,
+            total_tokens=total_tokens,
+            total_time_sec=elapsed,
+            tokens_per_sec=(total_tokens / elapsed) if elapsed > 0 else 0.0,
+            peak_vram_gb=peak_vram,
+        )
+
     def evaluate(
         self,
         model: PreTrainedModel,
@@ -276,34 +446,29 @@ class NativeBenchmark(BaseBenchmark):
         clean_gpu_memory(device)
         model.eval()
 
+        if self.spec.scoring.metric.lower() == "perplexity" or self.spec.task.type.lower() == "perplexity":
+            return self._evaluate_perplexity(model, tokenizer, samples, device)
+
         correct = 0
         records = []
         import time
         start_time = time.time()
 
-        for s in samples:
-            # Build prompt
-            prompt_text = self.spec.task.prompt_template.replace("{{ input }}", s.question)
-            if self.spec.task.use_chat_template and hasattr(tokenizer, "apply_chat_template"):
-                messages = []
-                if self.spec.task.system_prompt:
-                    messages.append({"role": "system", "content": self.spec.task.system_prompt})
-                messages.append({"role": "user", "content": prompt_text})
-                prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            else:
-                prompt = prompt_text
-
-            inputs = tokenizer(prompt, return_tensors="pt").to(device)
-            with torch.no_grad():
-                out = model.generate(
-                    **inputs,
-                    max_new_tokens=self.spec.generation.max_new_tokens,
-                    do_sample=self.spec.generation.do_sample,
-                    temperature=self.spec.generation.temperature if self.spec.generation.do_sample else None,
-                    pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
-                )
-            gen_text = tokenizer.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True).strip()
-
+        prompts = [self.format_prompt(tokenizer, s) for s in samples]
+        gen_outputs = batched_generate_texts(
+            model=model,
+            tokenizer=tokenizer,
+            prompts=prompts,
+            device=device,
+            batch_size=self.batch_size,
+            max_new_tokens=self.spec.generation.max_new_tokens,
+            do_sample=self.spec.generation.do_sample,
+            temperature=self.spec.generation.temperature if self.spec.generation.do_sample else None,
+            oom_backoff=True,
+        )
+        total_tokens = 0
+        for s, prompt, (gen_text, num_toks, _) in zip(samples, prompts, gen_outputs):
+            total_tokens += num_toks
             is_corr = self._score(gen_text, s.gold_answer)
             if is_corr:
                 correct += 1
@@ -326,9 +491,9 @@ class NativeBenchmark(BaseBenchmark):
             correct=correct,
             accuracy=acc,
             records=records,
-            total_tokens=0,
+            total_tokens=total_tokens,
             total_time_sec=elapsed,
-            tokens_per_sec=(total / elapsed) if elapsed > 0 else 0.0,
+            tokens_per_sec=(total_tokens / elapsed) if elapsed > 0 else 0.0,
             peak_vram_gb=peak_vram,
         )
 

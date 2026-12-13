@@ -8,6 +8,7 @@ from transformers import PreTrainedModel
 
 from prunequest.flap.pruning.manager import PruningStateManager
 from prunequest.flap.pruning.slicer import MLPSlicer
+from prunequest.flap.pruning.attention_slicer import AttentionHeadSlicer, HeadAllocationPlan
 from prunequest.flap.allocation import AllocationPlan
 
 
@@ -40,6 +41,7 @@ class JointStateManager:
             "intermediate_size": getattr(model.config, "intermediate_size", None),
             "layers_list": list(layers),
             "mlp_backup": PruningStateManager.backup_mlp_weights(model, active_channels=active_channels),
+            "attn_backup": AttentionHeadSlicer.backup_attention_weights(model),
             "layer_types": list(model.config.layer_types) if hasattr(model.config, "layer_types") and model.config.layer_types is not None else None,
         }
 
@@ -74,8 +76,10 @@ class JointStateManager:
             if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
                 layer.self_attn.layer_idx = idx
 
-        # Restore MLP weight matrices
+        # Restore MLP and attention weight matrices
         PruningStateManager.restore_mlp_weights(model, backup["mlp_backup"], active_channels=active_channels_ref)
+        if "attn_backup" in backup:
+            AttentionHeadSlicer.restore_attention_weights(model, backup["attn_backup"])
 
     @classmethod
     def remove_block(
@@ -135,22 +139,32 @@ class JointStateManager:
         return res["total_params_removed"]
 
     @classmethod
+    def slice_attention_heads(cls, model: PreTrainedModel, head_plan: HeadAllocationPlan) -> int:
+        """Physically slices attention Q/K/V/O projections according to head_plan."""
+        res = AttentionHeadSlicer.apply_plan(model, head_plan)
+        return res["total_params_removed"]
+
+    @classmethod
     def apply_joint_candidate(
         cls,
         model: PreTrainedModel,
         block_idx: Optional[int],
         plan: Optional[AllocationPlan],
         active_channels: Optional[Dict[int, List[int]]] = None,
+        head_plan: Optional[HeadAllocationPlan] = None,
     ) -> Tuple[int, int]:
         """
-        Applies a joint candidate: optionally slicing surviving MLPs and removing a block.
-        Always slices MLPs first so plan indices align with layers before block excision.
+        Applies a joint candidate: optionally slicing surviving MLPs, attention heads, and removing a block.
+        Always slices MLPs/attention first so plan indices align with layers before block excision.
         Returns (params_removed, current_params).
         """
         params_before = sum(p.numel() for p in model.parameters())
 
         if plan is not None:
             cls.slice_mlp_channels(model, plan, active_channels=active_channels)
+
+        if head_plan is not None:
+            cls.slice_attention_heads(model, head_plan)
 
         if block_idx is not None:
             cls.remove_block(model, block_idx, active_channels=active_channels)

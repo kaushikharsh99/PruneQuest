@@ -97,3 +97,23 @@ class EventLogger:
 
     def __del__(self):
         self.close()
+
+
+def check_cancelled(cancel_check: Optional[Callable[[], bool]]) -> None:
+    """Raise KeyboardInterrupt if cooperative cancellation has been requested."""
+    if cancel_check is not None and cancel_check():
+        raise KeyboardInterrupt("Optimization cancelled by user request.")
+
+
+def emit_event(
+    event_bus: Optional[EventBus],
+    event_type: str,
+    phase: str,
+    payload: Optional[Dict[str, Any]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> Optional[OptimizationEvent]:
+    """Check cooperative cancellation and emit an event if an EventBus is attached."""
+    check_cancelled(cancel_check)
+    if event_bus is None:
+        return None
+    return event_bus.emit(event_type, phase, payload)

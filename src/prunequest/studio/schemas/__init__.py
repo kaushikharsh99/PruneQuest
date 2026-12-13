@@ -69,6 +69,8 @@ class OptimizationPreflightRequest(BaseModel):
     batch_size: Optional[int] = Field(default=None, gt=0)
     max_iterations: Optional[int] = Field(default=None, gt=0)
     calibration_dataset: Optional[str] = None
+    split: Optional[str] = None
+    model_revision: Optional[str] = None
 
 
 class OptimizationPreflightResponse(BaseModel):
@@ -106,6 +108,8 @@ class StartOptimizationRequest(BaseModel):
     batch_size: Optional[int] = Field(default=None, gt=0)
     max_iterations: Optional[int] = Field(default=None, gt=0)
     calibration_dataset: Optional[str] = None
+    split: Optional[str] = None
+    model_revision: Optional[str] = None
 
 
 class StartOptimizationResponse(BaseModel):

@@ -11,6 +11,7 @@ from transformers import PreTrainedModel, PreTrainedTokenizer
 
 from prunequest.benchmarks.base import BaseBenchmark, BenchmarkSample, EvaluationResult
 from prunequest.exceptions import BenchmarkError
+from prunequest.reporting.metrics import clean_gpu_memory
 from prunequest.benchmarks.scoring import (
     extract_boxed_content,
     clean_math_answer,
@@ -176,27 +177,36 @@ class GSM8KBenchmark(BaseBenchmark):
 
         batch_size = max(1, int(getattr(self, "batch_size", 1) or 1))
         completed = 0
-        for start in range(0, total, batch_size):
+        start = 0
+        while start < total:
             batch = samples[start:start + batch_size]
             prompts = [self.format_prompt(tokenizer, s) for s in batch]
 
             t0 = time.perf_counter()
-            if len(batch) == 1:
-                gen_inputs = tokenizer(prompts[0], return_tensors="pt").to(device)
-            else:
-                gen_inputs = self._tokenize_batch(tokenizer, prompts, device)
-            with torch.inference_mode():
-                outputs = model.generate(
-                    **gen_inputs,
-                    max_new_tokens=self.max_new_tokens,
-                    do_sample=False,
-                    pad_token_id=(
-                        getattr(tokenizer, "pad_token_id", None)
-                        if getattr(tokenizer, "pad_token_id", None) is not None
-                        else getattr(tokenizer, "eos_token_id", None)
-                    ),
-                )
+            try:
+                if len(batch) == 1:
+                    gen_inputs = tokenizer(prompts[0], return_tensors="pt").to(device)
+                else:
+                    gen_inputs = self._tokenize_batch(tokenizer, prompts, device)
+                with torch.inference_mode():
+                    outputs = model.generate(
+                        **gen_inputs,
+                        max_new_tokens=self.max_new_tokens,
+                        do_sample=False,
+                        pad_token_id=(
+                            getattr(tokenizer, "pad_token_id", None)
+                            if getattr(tokenizer, "pad_token_id", None) is not None
+                            else getattr(tokenizer, "eos_token_id", None)
+                        ),
+                    )
+            except RuntimeError as exc:
+                if batch_size > 1 and "out of memory" in str(exc).lower():
+                    clean_gpu_memory(device)
+                    batch_size = max(1, batch_size // 2)
+                    continue
+                raise
             t1 = time.perf_counter()
+            start += len(batch)
 
             batch_time = t1 - t0
             # Prompts are left padded, so every row starts generating at the full

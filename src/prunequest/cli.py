@@ -467,6 +467,9 @@ def optimize_cmd(
     target_column: Optional[str] = typer.Option(None, "--target-column", help="Explicit target/gold answer column name"),
     metric: Optional[str] = typer.Option(None, "--metric", help="Explicit evaluation metric (exact_match, normalized_match, numeric_exact_match, math_verify, multiple_choice)"),
     calibration_dataset: Optional[str] = typer.Option(None, "--calibration-dataset", help="Optional separate calibration dataset path or ID"),
+    recover: bool = typer.Option(False, "--recover", help="Run post-pruning LoRA/distillation recovery fine-tuning"),
+    recover_method: str = typer.Option("lora", "--recover-method", help="Recovery method: lora | distillation"),
+    recover_steps: int = typer.Option(20, "--recover-steps", help="Maximum recovery fine-tuning steps"),
     retain: float = typer.Option(0.99, "--retain", "-r", help="Target minimum accuracy retention (e.g. 0.99 for 99%)"),
     preset: str = typer.Option("balanced", "--preset", "-p", help="Optimization budget preset: quick | balanced | thorough"),
     strategy: str = typer.Option("auto", "--strategy", "-s", help="Pruning strategy: auto | joint | flap | block"),
@@ -518,6 +521,9 @@ def optimize_cmd(
             target_column=target_column,
             metric=metric,
             calibration_dataset=calibration_dataset,
+            recover=recover,
+            recover_method=recover_method,
+            recover_steps=recover_steps,
         )
         if res.status == "failed":
             raise typer.Exit(1)
@@ -974,8 +980,19 @@ def export(
     output: str = typer.Option(..., "--output", "-o", help="Target output directory"),
     validate: bool = typer.Option(True, "--validate/--no-validate", help="Perform standalone reload check"),
     device: str = typer.Option("cuda:0", "--device", "-d", help="Device for validation"),
+    quantize: Optional[str] = typer.Option(None, "--quantize", "-Q", help="Optional quantization format: bnb-4bit | bnb-8bit | gptq | awq | gguf"),
+    gguf_type: str = typer.Option("q8_0", "--gguf-type", help="GGUF output type when --quantize gguf"),
 ):
     """Export and independently validate a pruned model checkpoint."""
+    if quantize:
+        from prunequest.export.quantize import QuantizationConfig, QuantizedExporter
+
+        console.print(f"[bold cyan]Quantizing & Exporting Checkpoint ({quantize}):[/bold cyan] {checkpoint} -> {output}")
+        q_cfg = QuantizationConfig(method=quantize, gguf_outtype=gguf_type, verify_smoke=validate)
+        q_res = QuantizedExporter.export_quantized(checkpoint, output, q_cfg, device=device)
+        console.print(f"[bold green]✔ Quantized export complete:[/bold green] {q_res.output_path} (smoke={q_res.smoke_passed})")
+        return
+
     console.print(f"[bold cyan]Exporting Checkpoint:[/bold cyan] {checkpoint} -> {output}")
     adapter = ModelRegistry.get_adapter(model_id_or_path=checkpoint, device=device)
     adapter.load()

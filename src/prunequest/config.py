@@ -7,6 +7,8 @@ from typing import Optional
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 import yaml
 import os
+from prunequest.recovery.trainer import RecoveryConfig
+from prunequest.export.quantize import QuantizationConfig
 
 
 class ModelConfig(BaseModel):
@@ -78,6 +80,8 @@ class PruneQuestConfig(BaseModel):
     benchmark: BenchmarkConfig = Field(default_factory=BenchmarkConfig)
     pruning: PruningConfig = Field(default_factory=PruningConfig)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
+    recovery: RecoveryConfig = Field(default_factory=RecoveryConfig)
+    quantization: QuantizationConfig = Field(default_factory=QuantizationConfig)
     output_dir: str = Field(default="runs/prunequest_run", min_length=1)
     reports_dir: str = Field(default="reports", min_length=1)
 
