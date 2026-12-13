@@ -11,7 +11,7 @@ import os
 import shutil
 import sys
 import time
-from typing import Optional, Dict, Any, Callable
+from typing import Optional, Dict, Any, Callable, List
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -106,6 +106,11 @@ class UnifiedOptimizer:
         recover: bool = False,
         recover_method: str = "lora",
         recover_steps: int = 20,
+        holdout_dataset: Optional[str] = None,
+        holdout_split: str = "test",
+        perf_benchmark: bool = False,
+        cache_baseline: bool = False,
+        benchmark_constraints: Optional[List[Dict[str, Any]]] = None,
     ) -> OptimizationResult:
         console = console or Console()
         start_time = time.time()
@@ -198,6 +203,7 @@ class UnifiedOptimizer:
                 target_column=target_column,
                 metric=metric,
                 calibration_dataset=calibration_dataset,
+                resolved_strategy=plan.strategy,
             )
 
         run_id = resume_run_id or os.path.basename(run_dir)
@@ -225,11 +231,7 @@ class UnifiedOptimizer:
         if on_progress:
             event_bus.subscribe(on_progress)
 
-        if cancel_check:
-            def _check_cancellation(ev: OptimizationEvent):
-                if cancel_check():
-                    raise KeyboardInterrupt("Optimization cancelled by user request.")
-            event_bus.subscribe(_check_cancellation)
+        _cancel_cb = None
 
         # Progress UI selection
         dashboard: Optional[LiveProgressDashboard] = None
@@ -301,6 +303,14 @@ class UnifiedOptimizer:
         interrupted = False
 
         try:
+            if cancel_check:
+                def _check_cancellation(ev: OptimizationEvent):
+                    if cancel_check():
+                        raise KeyboardInterrupt("Optimization cancelled by user request.")
+                _cancel_cb = _check_cancellation
+                event_bus.subscribe(_cancel_cb)
+                if cancel_check():
+                    raise KeyboardInterrupt("Optimization cancelled by user request.")
             # Step 3: Strategy Execution with Event Logging
             event_bus.emit(EventCategory.MODEL_LOADING_STARTED, EventPhase.MODEL_LOADING)
 
@@ -359,8 +369,25 @@ class UnifiedOptimizer:
                 final_acc = raw_res.get("final_accuracy", base_acc)
 
             elif resolved_strat == PruningStrategy.BLOCK:
+                from prunequest.benchmarks.constraints import ConstraintSuite, MetricSpec
                 from prunequest.core.controller import SearchController
-                controller = SearchController(cfg, event_bus=event_bus, cancel_check=cancel_check)
+
+                suite = None
+                if benchmark_constraints:
+                    extra_names = [c["benchmark"] for c in benchmark_constraints if c.get("benchmark")]
+                    if extra_names:
+                        all_names = [cfg.benchmark.name] + [n for n in extra_names if n != cfg.benchmark.name]
+                        cfg.benchmark.name = ",".join(all_names)
+                    specs = {benchmark: MetricSpec(name="accuracy", retention=retain)}
+                    for c in benchmark_constraints:
+                        if c.get("benchmark"):
+                            specs[c["benchmark"]] = MetricSpec(
+                                name=c.get("metric", "accuracy"),
+                                retention=float(c.get("retention", retain)),
+                            )
+                    suite = ConstraintSuite(specs)
+
+                controller = SearchController(cfg, constraints=suite, event_bus=event_bus, cancel_check=cancel_check)
                 event_bus.emit(EventCategory.MODEL_LOADED, EventPhase.MODEL_LOADING)
                 event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
                 baseline = controller.tracker.get_baseline() if resume_run_id is not None else None
@@ -391,6 +418,8 @@ class UnifiedOptimizer:
 
         except KeyboardInterrupt:
             interrupted = True
+            if _cancel_cb is not None:
+                event_bus.unsubscribe(_cancel_cb)
             event_bus.request_interruption()
             event_bus.emit(
                 EventCategory.RUN_INTERRUPTED,
@@ -413,45 +442,87 @@ class UnifiedOptimizer:
             if dashboard:
                 dashboard.stop()
 
-        # Step 4: Atomic Checkpoint Promotion (staging -> runs/<run_dir>/best)
+        # Step 4: Safe Checkpoint Promotion (stage -> validate -> atomic swap -> cleanup)
         canonical_best = os.path.join(run_dir, "best")
         staging_best = os.path.join(run_dir, ".staging_best")
-        reload_verified = False
+        backup_best = os.path.join(run_dir, ".backup_best")
+        reload_verified = os.path.exists(canonical_best)
 
-        if best_ckpt_source and os.path.exists(best_ckpt_source) and best_ckpt_source != "unpruned_baseline":
-            event_bus.emit(EventCategory.CHECKPOINT_EXPORT_STARTED, EventPhase.CHECKPOINT, {"source": best_ckpt_source})
-            if os.path.abspath(best_ckpt_source) != os.path.abspath(canonical_best):
-                if os.path.exists(staging_best):
-                    shutil.rmtree(staging_best, ignore_errors=True)
-                os.makedirs(staging_best, exist_ok=True)
-                for item in os.listdir(best_ckpt_source):
-                    s = os.path.join(best_ckpt_source, item)
-                    d = os.path.join(staging_best, item)
-                    if os.path.isfile(s):
-                        shutil.copy2(s, d)
+        try:
+            if best_ckpt_source and os.path.exists(best_ckpt_source) and best_ckpt_source != "unpruned_baseline":
+                event_bus.emit(EventCategory.CHECKPOINT_EXPORT_STARTED, EventPhase.CHECKPOINT, {"source": best_ckpt_source})
+                if os.path.abspath(best_ckpt_source) != os.path.abspath(canonical_best):
+                    if os.path.exists(staging_best):
+                        shutil.rmtree(staging_best, ignore_errors=True)
+                    os.makedirs(staging_best, exist_ok=True)
+                    for item in os.listdir(best_ckpt_source):
+                        s = os.path.join(best_ckpt_source, item)
+                        d = os.path.join(staging_best, item)
+                        if os.path.isfile(s):
+                            shutil.copy2(s, d)
 
-                # Atomic move to canonical_best
-                if os.path.exists(canonical_best):
-                    shutil.rmtree(canonical_best, ignore_errors=True)
-                os.rename(staging_best, canonical_best)
-
-            # Subprocess reload validation
-            ok, msg = CheckpointValidator.validate(canonical_best)
-            reload_verified = ok
-            if ok:
-                event_bus.emit(
-                    EventCategory.CHECKPOINT_VERIFIED,
-                    EventPhase.CHECKPOINT,
-                    {"checkpoint_path": canonical_best, "message": msg},
-                )
-            else:
-                event_bus.emit(
-                    EventCategory.CHECKPOINT_REJECTED,
-                    EventPhase.CHECKPOINT,
-                    {"checkpoint_path": canonical_best, "error": msg},
-                )
-        else:
-            canonical_best = None
+                    # Validate staging BEFORE touching canonical_best
+                    ok, msg = CheckpointValidator.validate(staging_best)
+                    if ok:
+                        had_existing = os.path.exists(canonical_best)
+                        if had_existing:
+                            if os.path.exists(backup_best):
+                                shutil.rmtree(backup_best, ignore_errors=True)
+                            os.rename(canonical_best, backup_best)
+                        try:
+                            os.rename(staging_best, canonical_best)
+                        except Exception as rename_err:
+                            if had_existing and os.path.exists(backup_best) and not os.path.exists(canonical_best):
+                                os.rename(backup_best, canonical_best)
+                            shutil.rmtree(staging_best, ignore_errors=True)
+                            reload_verified = False
+                            event_bus.emit(
+                                EventCategory.CHECKPOINT_REJECTED,
+                                EventPhase.CHECKPOINT,
+                                {"checkpoint_path": canonical_best, "error": str(rename_err)},
+                            )
+                        else:
+                            if os.path.exists(backup_best):
+                                shutil.rmtree(backup_best, ignore_errors=True)
+                            reload_verified = True
+                            event_bus.emit(
+                                EventCategory.CHECKPOINT_VERIFIED,
+                                EventPhase.CHECKPOINT,
+                                {"checkpoint_path": canonical_best, "message": msg},
+                            )
+                    else:
+                        shutil.rmtree(staging_best, ignore_errors=True)
+                        event_bus.emit(
+                            EventCategory.CHECKPOINT_REJECTED,
+                            EventPhase.CHECKPOINT,
+                            {"checkpoint_path": staging_best, "error": msg},
+                        )
+                        if not os.path.exists(canonical_best):
+                            canonical_best = None
+                            reload_verified = False
+                else:
+                    ok, msg = CheckpointValidator.validate(canonical_best)
+                    reload_verified = ok
+                    if ok:
+                        event_bus.emit(
+                            EventCategory.CHECKPOINT_VERIFIED,
+                            EventPhase.CHECKPOINT,
+                            {"checkpoint_path": canonical_best, "message": msg},
+                        )
+                    else:
+                        event_bus.emit(
+                            EventCategory.CHECKPOINT_REJECTED,
+                            EventPhase.CHECKPOINT,
+                            {"checkpoint_path": canonical_best, "error": msg},
+                        )
+            elif not os.path.exists(canonical_best):
+                canonical_best = None
+        except Exception:
+            if _cancel_cb is not None:
+                event_bus.unsubscribe(_cancel_cb)
+            event_logger.close()
+            run_lock.release()
+            raise
 
         recovery_summary: Optional[Dict[str, Any]] = None
         if recover and canonical_best and os.path.exists(canonical_best) and not interrupted:
@@ -504,6 +575,82 @@ class UnifiedOptimizer:
             except Exception as rec_exc:
                 recovery_summary = {"error": str(rec_exc)}
 
+        holdout_summary: Optional[Dict[str, Any]] = None
+        if holdout_dataset and canonical_best and os.path.exists(canonical_best) and not interrupted:
+            try:
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+                from prunequest.benchmarks.registry import BenchmarkRegistry
+
+                h_bench = BenchmarkRegistry.get_benchmark(holdout_dataset, seed=getattr(getattr(cfg, "benchmark", None), "seed", 42))
+                h_splits = h_bench.load_data()
+                h_split = holdout_split if holdout_split in h_splits and h_splits[holdout_split] else ("test" if h_splits.get("test") else "dev")
+                h_tok = AutoTokenizer.from_pretrained(canonical_best, trust_remote_code=False)
+                h_model = AutoModelForCausalLM.from_pretrained(canonical_best, trust_remote_code=False)
+                h_res = h_bench.evaluate(
+                    model=h_model,
+                    tokenizer=h_tok,
+                    split_name=h_split,
+                    max_samples=len(h_splits.get(h_split, [])),
+                    device=resolved_dev,
+                )
+                holdout_summary = {
+                    "holdout_dataset": holdout_dataset,
+                    "holdout_split": h_split,
+                    "metric_name": getattr(h_bench, "metric_name", "accuracy"),
+                    "score": h_res.accuracy,
+                    "total": h_res.total,
+                    "correct": h_res.correct,
+                }
+            except Exception as h_exc:
+                holdout_summary = {"holdout_dataset": holdout_dataset, "error": str(h_exc)}
+
+        perf_summary: Optional[Dict[str, Any]] = None
+        if perf_benchmark and canonical_best and os.path.exists(canonical_best) and not interrupted:
+            try:
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+                from prunequest.reporting.perf_benchmark import InferencePerfBenchmarker, PerfBenchmarkConfig
+
+                p_cfg = PerfBenchmarkConfig(device=resolved_dev)
+                base_tok = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
+                base_m = AutoModelForCausalLM.from_pretrained(model, trust_remote_code=False)
+                base_perf = InferencePerfBenchmarker.measure_model(base_m, base_tok, p_cfg)
+                del base_m
+
+                pruned_tok = AutoTokenizer.from_pretrained(canonical_best, trust_remote_code=False)
+                pruned_m = AutoModelForCausalLM.from_pretrained(canonical_best, trust_remote_code=False)
+                pruned_perf = InferencePerfBenchmarker.measure_model(pruned_m, pruned_tok, p_cfg)
+                del pruned_m
+
+                perf_summary = InferencePerfBenchmarker.write_comparison(
+                    base_perf, pruned_perf, os.path.join(run_dir, "perf_benchmark.json")
+                )
+            except Exception as p_exc:
+                perf_summary = {"error": str(p_exc)}
+
+        baseline_cache_info: Optional[Dict[str, Any]] = None
+        if cache_baseline and not interrupted:
+            from prunequest.benchmarks.cache import BaselineCache
+            b_cache = BaselineCache()
+            b_key = BaselineCache.build_key(
+                model_id=model,
+                model_revision=None,
+                tokenizer_id=model,
+                benchmark=benchmark,
+                split=getattr(getattr(cfg, "benchmark", None), "split", "dev"),
+                scorer=metric or "default",
+                max_new_tokens=getattr(getattr(cfg, "benchmark", None), "max_new_tokens", 512),
+                do_sample=False,
+                temperature=0.0,
+                max_samples=None,
+                seed=getattr(getattr(cfg, "benchmark", None), "seed", 42),
+            )
+            cached = b_cache.get(b_key)
+            if cached is not None:
+                baseline_cache_info = {"enabled": True, "cache_key": b_key, "cache_hit": True}
+            else:
+                b_cache.set(b_key, {"baseline_accuracy": base_acc, "original_parameters": int(orig_params)})
+                baseline_cache_info = {"enabled": True, "cache_key": b_key, "cache_hit": False}
+
         # Step 5: Save manifest.json (Schema v2) and results.json
         params_pruned = max(0, int(orig_params - final_params))
         comp_ratio = round(final_params / orig_params, 4) if orig_params > 0 else 1.0
@@ -534,6 +681,12 @@ class UnifiedOptimizer:
         }
         if recovery_summary is not None:
             results_data["recovery"] = recovery_summary
+        if holdout_summary is not None:
+            results_data["holdout_evaluation"] = holdout_summary
+        if perf_summary is not None:
+            results_data["perf_benchmark"] = perf_summary
+        if baseline_cache_info is not None:
+            results_data["baseline_cache"] = baseline_cache_info
 
         if "dataset" in run_metadata:
             results_data["dataset"] = run_metadata["dataset"]
@@ -547,52 +700,65 @@ class UnifiedOptimizer:
         elif dataset:
             results_data["dataset"] = {"source": dataset}
 
-        results_json_path = os.path.join(run_dir, "results.json")
-        with open(results_json_path, "w", encoding="utf-8") as f:
-            json.dump(results_data, f, indent=2)
+        try:
+            def _atomic_write_json(target_path: str, payload: Dict[str, Any]) -> None:
+                tmp_path = f"{target_path}.tmp.{os.getpid()}"
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, target_path)
 
-        manifest_data = {
-            "schema_version": 2,
-            "run_id": run_id,
-            "status": run_status,
-            "resumable": run_status in ("interrupted", "running"),
-            "model_id": model,
-            "strategy": resolved_strat.value,
-            "benchmark": benchmark,
-            "preset": preset_cfg.name,
-            "retention_target": retain,
-            "timestamp": run_metadata.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "device": resolved_dev,
-            "checkpoint_directory": canonical_best,
-            "resolved_config_path": resolved_cfg_file,
-            "results": results_data,
-        }
-        if "dataset" in results_data:
-            manifest_data["dataset"] = results_data["dataset"]
-        manifest_json_path = os.path.join(run_dir, "manifest.json")
-        with open(manifest_json_path, "w", encoding="utf-8") as f:
-            json.dump(manifest_data, f, indent=2)
+            results_json_path = os.path.join(run_dir, "results.json")
+            manifest_json_path = os.path.join(run_dir, "manifest.json")
+            manifest_data = {
+                "schema_version": 2,
+                "run_id": run_id,
+                "status": run_status,
+                "resumable": run_status in ("interrupted", "running"),
+                "model_id": model,
+                "strategy": resolved_strat.value,
+                "benchmark": benchmark,
+                "preset": preset_cfg.name,
+                "retention_target": retain,
+                "timestamp": run_metadata.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "device": resolved_dev,
+                "checkpoint_directory": canonical_best,
+                "resolved_config_path": resolved_cfg_file,
+                "results": results_data,
+            }
+            if "dataset" in results_data:
+                manifest_data["dataset"] = results_data["dataset"]
 
-        # Step 6: Generate Unified Reports & Plots
-        run_details = RunManager.get_run(run_dir)
-        reports = UnifiedReportGenerator.generate_all_reports(run_details)
-        report_md_path = reports.get("summary", os.path.join(run_dir, "reports", "summary.md"))
-        root_report_md = os.path.join(run_dir, "report.md")
-        if os.path.exists(report_md_path):
-            shutil.copy2(report_md_path, root_report_md)
-        event_bus.emit(EventCategory.REPORT_GENERATED, EventPhase.REPORTING, {"reports": reports})
+            _atomic_write_json(results_json_path, results_data)
+            _atomic_write_json(manifest_json_path, manifest_data)
 
-        # Final completion event
-        if not interrupted:
-            event_bus.emit(
-                EventCategory.RUN_COMPLETED,
-                EventPhase.COMPLETED,
-                {"best_checkpoint": canonical_best, "compression_ratio": comp_ratio},
-            )
+            # Step 6: Generate Unified Reports & Plots (non-fatal to run finalization)
+            report_md_path = os.path.join(run_dir, "reports", "summary.md")
+            try:
+                run_details = RunManager.get_run(run_dir)
+                reports = UnifiedReportGenerator.generate_all_reports(run_details)
+                report_md_path = reports.get("summary", report_md_path)
+                root_report_md = os.path.join(run_dir, "report.md")
+                if os.path.exists(report_md_path):
+                    shutil.copy2(report_md_path, root_report_md)
+                event_bus.emit(EventCategory.REPORT_GENERATED, EventPhase.REPORTING, {"reports": reports})
+            except Exception as rep_exc:
+                results_data["report_error"] = str(rep_exc)
+                _atomic_write_json(results_json_path, results_data)
 
-        # Release file lock & flush logger
-        event_logger.close()
-        run_lock.release()
+            # Final completion event
+            if not interrupted:
+                event_bus.emit(
+                    EventCategory.RUN_COMPLETED,
+                    EventPhase.COMPLETED,
+                    {"best_checkpoint": canonical_best, "compression_ratio": comp_ratio},
+                )
+        finally:
+            if _cancel_cb is not None:
+                event_bus.unsubscribe(_cancel_cb)
+            event_logger.close()
+            run_lock.release()
 
         # Step 7: Render Summary or Handle JSON output
         result_obj = OptimizationResult(

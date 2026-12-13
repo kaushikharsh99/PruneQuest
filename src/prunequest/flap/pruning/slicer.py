@@ -106,6 +106,9 @@ class MLPSlicer:
                 relative_keep = keep_idx
                 new_active[l_idx] = list(keep_idx)
 
+            if not relative_keep:
+                raise ValueError(f"Layer {l_idx} pruning plan leaves 0 surviving channels.")
+
             if apply_bias_compensation and means is not None and l_idx in means:
                 mlp = layers[l_idx].mlp
                 keep_set = set(relative_keep)

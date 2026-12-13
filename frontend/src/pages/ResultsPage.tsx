@@ -8,8 +8,16 @@ import {
   AlertCircle,
   Trash2,
 } from 'lucide-react';
-import { RunDetailItem, RunArtifactsResponse } from '../types';
-import { fetchRunDetails, fetchRunReport, fetchRunArtifacts, resumeRun, deleteRun } from '../services/api';
+import { RunDetailItem, RunArtifactsResponse, FrontierCheckpoint } from '../types';
+import {
+  fetchRunDetails,
+  fetchRunReport,
+  fetchRunArtifacts,
+  fetchRunFrontier,
+  exportFrontierCheckpoint,
+  resumeRun,
+  deleteRun,
+} from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
 
 const ReportMarkdown = React.lazy(() => import('../components/ReportMarkdown'));
@@ -28,6 +36,9 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
   const [reportMarkdown, setReportMarkdown] = useState<string | null>(null);
   const [showMarkdownModal, setShowMarkdownModal] = useState<boolean>(false);
   const [artifacts, setArtifacts] = useState<RunArtifactsResponse | null>(null);
+  const [frontier, setFrontier] = useState<FrontierCheckpoint[]>([]);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [activeArtifactTab, setActiveArtifactTab] = useState<'config' | 'history' | 'pareto'>('config');
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
@@ -59,6 +70,12 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
     fetchRunArtifacts(runId, signal)
       .then((data) => {
         if (!signal.aborted) setArtifacts(data);
+      })
+      .catch(() => {});
+
+    fetchRunFrontier(runId, signal)
+      .then((data) => {
+        if (!signal.aborted) setFrontier(data.frontier || []);
       })
       .catch(() => {});
 
@@ -123,6 +140,20 @@ model = AutoModelForCausalLM.from_pretrained(
       setConfirmDelete(false);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleExportFrontier = async (iterationId: string) => {
+    setExportingId(iterationId);
+    setExportStatus(null);
+    setActionError(null);
+    try {
+      const res = await exportFrontierCheckpoint(runId, iterationId);
+      setExportStatus(`Exported ${iterationId} to ${res.output_dir}`);
+    } catch (e: any) {
+      setActionError(`Frontier export failed: ${e.message}`);
+    } finally {
+      setExportingId(null);
     }
   };
 
@@ -329,6 +360,48 @@ model = AutoModelForCausalLM.from_pretrained(
           </pre>
         </div>
       </div>
+
+      {/* Pareto Frontier Checkpoints (#81) */}
+      {frontier.length > 0 && (
+        <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-3 overflow-x-auto">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-stone-900">Pareto Frontier Checkpoints</h2>
+            {exportStatus && <span className="text-xs text-emerald-700 font-semibold">{exportStatus}</span>}
+          </div>
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-surface-border text-stone-500">
+                <th className="py-1.5 pr-3">Checkpoint</th>
+                <th className="py-1.5 pr-3">Params</th>
+                <th className="py-1.5 pr-3">Quality</th>
+                <th className="py-1.5 pr-3">Retention</th>
+                <th className="py-1.5 pr-3">Status</th>
+                <th className="py-1.5">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {frontier.map((pt) => (
+                <tr key={pt.iteration_id} className="border-b border-surface-border/60">
+                  <td className="py-2 pr-3 font-mono">{pt.iteration_id}</td>
+                  <td className="py-2 pr-3 font-mono">{(pt.params / 1e6).toFixed(1)}M</td>
+                  <td className="py-2 pr-3 font-mono">{(pt.accuracy * 100).toFixed(2)}%</td>
+                  <td className="py-2 pr-3 font-mono">{pt.accuracy_retention_pct.toFixed(1)}%</td>
+                  <td className="py-2 pr-3">{pt.artifact_available ? 'Available' : 'Missing'}</td>
+                  <td className="py-2">
+                    <button
+                      disabled={!pt.artifact_available || exportingId === pt.iteration_id}
+                      onClick={() => handleExportFrontier(pt.iteration_id)}
+                      className="bg-sage-700 hover:bg-sage-800 text-white px-2.5 py-1 rounded-lg font-semibold disabled:opacity-40"
+                    >
+                      {exportingId === pt.iteration_id ? 'Exporting...' : 'Export'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Inspectable Run Artifacts */}
       {artifacts && (artifacts.resolved_config_yaml || artifacts.history_csv || artifacts.pareto_frontier_json) && (

@@ -5,7 +5,7 @@ without downloading full model weights upfront.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Any, Optional, List
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
@@ -49,6 +49,7 @@ class PreflightPlan:
     dataset_task_type: Optional[str] = None
     dataset_scorer: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
+    inspection_report: Optional[Any] = None
 
     @property
     def disk_sufficient(self) -> bool:
@@ -176,6 +177,7 @@ class PreflightChecker:
             dataset_task_type=dataset_task,
             dataset_scorer=dataset_scorer,
             warnings=warnings,
+            inspection_report=report,
         )
 
     @classmethod

@@ -242,6 +242,8 @@ class FLAPOptimizer:
         stopping_reason = "completed"
 
         if resume:
+            prior_records = [r for r in self.tracker.get_all_records() if r.get("candidate_id") != "baseline"]
+            evaluations_count = len(prior_records)
             latest_acc = self.tracker.get_latest_accepted()
             if latest_acc and latest_acc["candidate_id"] != "baseline":
                 ckpt_path = latest_acc.get("checkpoint_path")

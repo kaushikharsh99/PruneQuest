@@ -130,6 +130,14 @@ class JointExperimentTracker:
         record = dict(record)
         record.setdefault("benchmark", self.benchmark_name)
         record.setdefault("benchmark_metric", self.metric_name)
+        trial_id = record.get("trial_id", f"trial_{len(self.records)}")
+        existing_ids = {r.get("trial_id") for r in self.records}
+        if trial_id != "baseline" and trial_id in existing_ids:
+            attempt = 2
+            while f"{trial_id}_attempt_{attempt}" in existing_ids:
+                attempt += 1
+            trial_id = f"{trial_id}_attempt_{attempt}"
+            record["trial_id"] = trial_id
         self.records.append(record)
         with sqlite3.connect(self.db_path) as conn:
             ensure_iterations_schema(conn)

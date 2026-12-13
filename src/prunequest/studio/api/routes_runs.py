@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from prunequest.export.frontier import FrontierManager
 from prunequest.runs import RunDetails, RunManager, RunSummary
 from prunequest.studio.workers import JobManager, JobConflictError, StudioJob
 
@@ -232,6 +234,43 @@ def delete_run(run_id: str):
     return {"status": "deleted", "run_id": run_id}
 
 
+class FrontierExportRequest(BaseModel):
+    iteration_id: str
+    output_dir: Optional[str] = None
+    validate_checkpoint: bool = True
+
+
+@router.get("/{run_id}/frontier")
+def get_run_frontier(run_id: str):
+    """Lists Pareto frontier checkpoints and their artifact availability (#81)."""
+    run_dir, _ = _resolve_run(JobManager(), run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    return {"run_id": run_id, "frontier": FrontierManager.list_frontier(str(run_dir))}
+
+
+@router.post("/{run_id}/frontier/export")
+def export_run_frontier(run_id: str, req: FrontierExportRequest):
+    """Exports a chosen checkpoint from the Pareto frontier after verification (#81)."""
+    run_dir, _ = _resolve_run(JobManager(), run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    target_dir = req.output_dir or str(run_dir / "exports" / req.iteration_id)
+    try:
+        return FrontierManager.export_frontier_checkpoint(
+            str(run_dir),
+            iteration_id=req.iteration_id,
+            output_dir=target_dir,
+            validate=req.validate_checkpoint,
+        )
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.post("/{run_id}/cancel")
 def cancel_run(run_id: str):
     """Requests safe cancellation of an active optimization run."""
@@ -333,47 +372,57 @@ async def stream_events(
         start_id = 0
 
     async def event_generator():
-        # 1. Replay historical events
-        historical_events = []
-        if run_dir is not None and (not active_job or active_job.recovered):
-            try:
-                historical_events = RunManager.get_run_logs(str(run_dir))
-            except OSError:
-                pass
-        if not historical_events and active_job:
-            with active_job._lock:
-                historical_events = list(active_job.events)
-
-        event_counter = 0
-        for ev in historical_events:
-            event_counter += 1
-            if event_counter > start_id:
-                data_str = json.dumps(ev.to_dict())
-                yield f"id: {event_counter}\nevent: message\ndata: {data_str}\n\n"
-
-        # 2. If the job is active, stream live events
+        q: Optional[asyncio.Queue] = None
         if active_job and active_job.status in ("pending", "running", "cancelling"):
             q = asyncio.Queue()
             active_job.add_listener(q)
-            try:
+
+        try:
+            # 1. Replay historical events AFTER subscribing so no live event is missed
+            historical_events = []
+            if run_dir is not None and (not active_job or active_job.recovered):
+                try:
+                    historical_events = RunManager.get_run_logs(str(run_dir))
+                except OSError:
+                    pass
+            if not historical_events and active_job:
+                with active_job._lock:
+                    historical_events = list(active_job.events)
+
+            event_counter = 0
+            seen_sequences: set[int] = set()
+            for ev in historical_events:
+                event_counter += 1
+                if getattr(ev, "sequence", None) is not None:
+                    seen_sequences.add(ev.sequence)
+                if event_counter > start_id:
+                    data_str = json.dumps(ev.to_dict())
+                    yield f"id: {event_counter}\nevent: message\ndata: {data_str}\n\n"
+
+            # 2. Drain & stream live events, deduplicating anything already replayed
+            if q is not None and active_job is not None:
                 while active_job.status in ("pending", "running", "cancelling") or not q.empty():
-                    # Handle client disconnect
                     if await request.is_disconnected():
                         break
 
                     try:
                         ev = await asyncio.wait_for(q.get(), timeout=2.0)
+                        seq = getattr(ev, "sequence", None)
+                        if seq is not None and seq in seen_sequences:
+                            continue
+                        if seq is not None:
+                            seen_sequences.add(seq)
                         event_counter += 1
                         data_str = json.dumps(ev.to_dict())
                         yield f"id: {event_counter}\nevent: message\ndata: {data_str}\n\n"
                     except asyncio.TimeoutError:
-                        # Periodic keepalive ping
                         yield ": ping\n\n"
-            finally:
-                active_job.remove_listener(q)
 
-        # 3. Final completion event
-        yield f"id: {event_counter + 1}\nevent: end\ndata: {{\"status\": \"stream_ended\"}}\n\n"
+            # 3. Final completion event
+            yield f"id: {event_counter + 1}\nevent: end\ndata: {{\"status\": \"stream_ended\"}}\n\n"
+        finally:
+            if q is not None and active_job is not None:
+                active_job.remove_listener(q)
 
     return StreamingResponse(
         event_generator(),

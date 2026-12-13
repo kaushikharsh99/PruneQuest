@@ -87,6 +87,7 @@ class AutoConfigBuilder:
         target_column: Optional[str] = None,
         metric: Optional[str] = None,
         calibration_dataset: Optional[str] = None,
+        resolved_strategy: Optional[PruningStrategy] = None,
     ) -> tuple[Any, PruningStrategy, PresetConfig, str, str]:
         """
         Builds and returns the concrete configuration object along with metadata.
@@ -137,7 +138,8 @@ class AutoConfigBuilder:
         # Resolve strategy
         if isinstance(strategy, str):
             strategy = PruningStrategy(strategy.lower())
-        resolved_strategy, reason, inspection = StrategyResolver.resolve(model_id, strategy)
+        if resolved_strategy is None:
+            resolved_strategy, _, _ = StrategyResolver.resolve(model_id, strategy)
         search_limit, evaluation_batch_size = cls.search_limits(resolved_strategy, preset_cfg, max_iterations, batch_size)
 
         # Build strategy-specific configuration

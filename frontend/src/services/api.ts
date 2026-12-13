@@ -12,6 +12,7 @@ import {
   RunSummaryItem,
   RunDetailItem,
   RunArtifactsResponse,
+  FrontierCheckpoint,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -196,4 +197,23 @@ export async function deleteRun(runId: string): Promise<void> {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `Failed to delete run '${runId}'`);
   }
+}
+
+export async function fetchRunFrontier(runId: string, signal?: AbortSignal): Promise<{ run_id: string; frontier: FrontierCheckpoint[] }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/frontier`, { signal });
+  if (!res.ok) throw new Error('Failed to load Pareto frontier');
+  return res.json();
+}
+
+export async function exportFrontierCheckpoint(runId: string, iterationId: string): Promise<{ output_dir: string }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/frontier/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ iteration_id: iterationId, validate_checkpoint: true }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to export frontier checkpoint');
+  }
+  return res.json();
 }

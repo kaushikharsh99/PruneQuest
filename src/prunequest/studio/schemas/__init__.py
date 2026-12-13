@@ -54,6 +54,11 @@ class DatasetInspectRequest(BaseModel):
     split: Optional[str] = None
 
 
+class BenchmarkConstraintItem(BaseModel):
+    benchmark: str
+    retention: float = Field(default=0.99, gt=0.0, le=1.0)
+
+
 class OptimizationPreflightRequest(BaseModel):
     model_id: str
     benchmark: str = "gsm8k"
@@ -71,6 +76,7 @@ class OptimizationPreflightRequest(BaseModel):
     calibration_dataset: Optional[str] = None
     split: Optional[str] = None
     model_revision: Optional[str] = None
+    benchmark_constraints: Optional[List[BenchmarkConstraintItem]] = None
 
 
 class OptimizationPreflightResponse(BaseModel):
@@ -110,6 +116,7 @@ class StartOptimizationRequest(BaseModel):
     calibration_dataset: Optional[str] = None
     split: Optional[str] = None
     model_revision: Optional[str] = None
+    benchmark_constraints: Optional[List[BenchmarkConstraintItem]] = None
 
 
 class StartOptimizationResponse(BaseModel):

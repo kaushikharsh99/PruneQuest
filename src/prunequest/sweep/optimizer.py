@@ -272,9 +272,54 @@ class JointIncrementalOptimizer:
             self.model, self.tokenizer, self.calibration_samples,
             max_length=self.config.calibration.max_length, batch_size=1,
         )
-        self.cached_flap_scores = FLAPMetricCalculator.compute_all_scores(
+        raw_flap_scores = FLAPMetricCalculator.compute_all_scores(
             self.cached_flap_stats, metric=self.config.flap.metric,
         )
+        # #84: Translate scores from current sliced tensor positions into original channel IDs
+        aligned_scores: Dict[int, torch.Tensor] = {}
+        for l_idx, score_vec in raw_flap_scores.items():
+            if self.active_channels and l_idx in self.active_channels:
+                curr_active = self.active_channels[l_idx]
+                orig_size = max(curr_active) + 1 if curr_active else score_vec.shape[0]
+                if len(curr_active) == score_vec.shape[0] and orig_size > score_vec.shape[0]:
+                    full_vec = torch.full((orig_size,), float("-inf"), dtype=score_vec.dtype, device=score_vec.device)
+                    idx_t = torch.tensor(curr_active, dtype=torch.long, device=score_vec.device)
+                    full_vec[idx_t] = score_vec
+                    aligned_scores[l_idx] = full_vec
+                    continue
+            aligned_scores[l_idx] = score_vec
+        self.cached_flap_scores = aligned_scores
+
+    def _save_joint_state(self, ckpt_path: Optional[str]) -> None:
+        """Persist exact surviving layer/channel mappings alongside accepted checkpoint (#77)."""
+        if not ckpt_path or not os.path.isdir(ckpt_path):
+            return
+        import json
+        state_payload = {
+            "schema_version": 1,
+            "total_blocks_removed": self.total_blocks_removed,
+            "total_flap_ratio_applied": self.total_flap_ratio_applied,
+            "current_flap_ratio": self.current_flap_ratio,
+            "active_channels": {str(k): list(v) for k, v in self.active_channels.items()},
+        }
+        with open(os.path.join(ckpt_path, "joint_state.json"), "w", encoding="utf-8") as f:
+            json.dump(state_payload, f, indent=2)
+
+    def _load_joint_state(self, ckpt_path: str) -> bool:
+        """Restore exact layer/channel mappings from joint_state.json if available (#77)."""
+        import json
+        state_path = os.path.join(ckpt_path, "joint_state.json")
+        if not os.path.isfile(state_path):
+            return False
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        self.total_blocks_removed = int(state.get("total_blocks_removed", self.total_blocks_removed))
+        self.total_flap_ratio_applied = float(state.get("total_flap_ratio_applied", self.total_flap_ratio_applied))
+        if "current_flap_ratio" in state:
+            self.current_flap_ratio = float(state["current_flap_ratio"])
+        raw_channels = state.get("active_channels") or {}
+        self.active_channels = {int(k): list(v) for k, v in raw_channels.items()}
+        return True
         self.profiles_valid = True
 
     def _propose_candidates(self) -> Dict[str, JointCandidate]:
@@ -483,43 +528,49 @@ class JointIncrementalOptimizer:
                 if not ok:
                     raise ValueError(f"Cannot resume sweep: checkpoint '{ckpt_path}' failed integrity validation: {msg}")
 
-                # Determine resumed FLAP ratio and remaining layers
+                # Restore exact layer/channel mappings if saved (#77), else fall back to config estimation
                 import json
-                config_json_path = os.path.join(ckpt_path, "config.json")
-                if os.path.exists(config_json_path):
-                    with open(config_json_path, "r", encoding="utf-8") as f:
-                        ckpt_cfg = json.load(f)
-                else:
-                    ckpt_cfg = {}
-
-                orig_inter = getattr(self.model.config, "intermediate_size", getattr(self.model.config, "hidden_size", 0))
-                curr_inter = ckpt_cfg.get("intermediate_size", orig_inter)
-                resumed_flap_ratio = round(max(0.0, 1.0 - (curr_inter / orig_inter)), 4) if orig_inter > 0 else 0.0
-
-                orig_layers = getattr(self.model.config, "num_hidden_layers", getattr(self.model.config, "n_layer", 0))
-                curr_layers = ckpt_cfg.get("num_hidden_layers", orig_layers)
-                self.total_blocks_removed = max(0, orig_layers - curr_layers)
-                self.total_flap_ratio_applied = resumed_flap_ratio
-
-                # Reconstruct active channels up to resumed FLAP ratio
-                if resumed_flap_ratio > 0 and self.cached_flap_scores:
-                    std_scores = ScoreStandardizer.standardize_all(
-                        self.cached_flap_scores, method=self.config.flap.standardization,
-                    )
-                    if self.config.flap.allocation == "global_adaptive":
-                        plan = PruningAllocator.allocate_global_adaptive(std_scores, resumed_flap_ratio)
+                if not self._load_joint_state(ckpt_path):
+                    config_json_path = os.path.join(ckpt_path, "config.json")
+                    if os.path.exists(config_json_path):
+                        with open(config_json_path, "r", encoding="utf-8") as f:
+                            ckpt_cfg = json.load(f)
                     else:
-                        plan = PruningAllocator.allocate_uniform(std_scores, resumed_flap_ratio)
-                    self.active_channels = {l_idx: list(plan.keep_indices[l_idx]) for l_idx in plan.keep_indices}
+                        ckpt_cfg = {}
 
-                # Check previous block pruning failures from history
-                failed_blocks = [
-                    r for r in self.tracker.records
-                    if r.get("status") != "accepted" and r.get("action_type") in ("block", "joint")
-                ]
-                if failed_blocks:
-                    self.block_pruning_exhausted = True
-                    self.consecutive_block_failures = len(failed_blocks)
+                    orig_inter = getattr(self.model.config, "intermediate_size", getattr(self.model.config, "hidden_size", 0))
+                    curr_inter = ckpt_cfg.get("intermediate_size", orig_inter)
+                    resumed_flap_ratio = round(max(0.0, 1.0 - (curr_inter / orig_inter)), 4) if orig_inter > 0 else 0.0
+
+                    orig_layers = getattr(self.model.config, "num_hidden_layers", getattr(self.model.config, "n_layer", 0))
+                    curr_layers = ckpt_cfg.get("num_hidden_layers", orig_layers)
+                    self.total_blocks_removed = max(0, orig_layers - curr_layers)
+                    self.total_flap_ratio_applied = resumed_flap_ratio
+
+                    # Reconstruct active channels up to resumed FLAP ratio
+                    if resumed_flap_ratio > 0 and self.cached_flap_scores:
+                        std_scores = ScoreStandardizer.standardize_all(
+                            self.cached_flap_scores, method=self.config.flap.standardization,
+                        )
+                        if self.config.flap.allocation == "global_adaptive":
+                            plan = PruningAllocator.allocate_global_adaptive(std_scores, resumed_flap_ratio)
+                        else:
+                            plan = PruningAllocator.allocate_uniform(std_scores, resumed_flap_ratio)
+                        self.active_channels = {l_idx: list(plan.keep_indices[l_idx]) for l_idx in plan.keep_indices}
+
+                # #74: Reconstruct trailing block-pruning state chronologically (resets after accepted block/joint moves)
+                consec_failures = 0
+                exhausted = False
+                for r in self.tracker.records:
+                    if r.get("action_type") in ("block", "block_only", "joint"):
+                        if r.get("status") == "accepted":
+                            consec_failures = 0
+                            exhausted = False
+                        else:
+                            consec_failures += 1
+                            exhausted = True
+                self.consecutive_block_failures = consec_failures
+                self.block_pruning_exhausted = exhausted
 
                 # Load checkpoint weights onto device
                 del self.model
@@ -772,6 +823,7 @@ class JointIncrementalOptimizer:
                         self.model, self.tokenizer, self.run_dir, ckpt_name,
                         metadata={"iteration": iteration, "action": "joint", "retention": retention_pct},
                     )
+                    self._save_joint_state(ckpt_path)
                     console.print(f"   [green]Committed checkpoint:[/green] [cyan]{ckpt_path}[/cyan]")
                     emit_event(
                         self.event_bus,
@@ -1077,6 +1129,7 @@ class JointIncrementalOptimizer:
                             self.model, self.tokenizer, self.run_dir, ckpt_name,
                             metadata={"iteration": iteration, "action": alt.candidate_type, "retention": retention_pct},
                         )
+                        self._save_joint_state(ckpt_path)
                         console.print(f"      [green]Committed checkpoint:[/green] [cyan]{ckpt_path}[/cyan]")
                         emit_event(
                             self.event_bus,

@@ -20,17 +20,26 @@ class ScoreStandardizer:
         if method == "none":
             return scores
 
+        finite_mask = torch.isfinite(scores)
+        if not finite_mask.any():
+            return scores
+
+        valid = scores[finite_mask]
         if method == "z_score":
-            mean = scores.mean()
-            std = scores.std(unbiased=False)
+            mean = valid.mean()
+            std = valid.std(unbiased=False)
             eps = 1e-6
-            return (scores - mean) / (std + eps)
+            out = scores.clone()
+            out[finite_mask] = (valid - mean) / (std + eps)
+            return out
 
         elif method == "min_max":
-            min_v = scores.min()
-            max_v = scores.max()
+            min_v = valid.min()
+            max_v = valid.max()
             eps = 1e-6
-            return (scores - min_v) / (max_v - min_v + eps)
+            out = scores.clone()
+            out[finite_mask] = (valid - min_v) / (max_v - min_v + eps)
+            return out
 
         raise ValueError(f"Unknown standardization method '{method}'. Supported: 'z_score', 'min_max', 'none'")
 
