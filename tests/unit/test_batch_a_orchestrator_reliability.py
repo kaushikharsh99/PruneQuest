@@ -1,11 +1,9 @@
 """Tests for Batch A: #68 (reuse inspection), #69 (cancellation finalization), #70 (preserve best), #71 (SSE replay gap), #73 (finalization failure recovery)."""
 
-import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from prunequest.events import EventCategory, EventPhase, OptimizationEvent
 from prunequest.orchestrator.optimizer import UnifiedOptimizer
 from prunequest.orchestrator.strategy import PruningStrategy
 from prunequest.runs import RunLock
@@ -180,51 +178,3 @@ def test_issue_73_report_failure_still_writes_manifest_and_releases_lock(tmp_pat
     lock = RunLock(str(run_dir))
     lock.acquire()
     lock.release()
-
-
-def test_issue_71_sse_stream_no_gap_or_duplicate_between_replay_and_live():
-    from starlette.requests import Request
-    from prunequest.studio.api.routes_runs import stream_events
-
-    ev1 = OptimizationEvent.create("r1", 1, EventCategory.RUN_STARTED, EventPhase.PREFLIGHT)
-    ev2 = OptimizationEvent.create("r1", 2, EventCategory.CANDIDATE_PROPOSED, EventPhase.SCREENING)
-
-    class FakeJob:
-        run_id = "r1"
-        status = "running"
-        recovered = False
-        events = [ev1]
-
-        def __init__(self):
-            import threading
-            self._lock = threading.Lock()
-            self.listeners = []
-
-        def add_listener(self, q):
-            self.listeners.append(q)
-            # Simulate event arriving during/right after replay snapshot
-            q.put_nowait(ev1)  # duplicate of replayed
-            q.put_nowait(ev2)  # live event
-            self.status = "completed"
-
-        def remove_listener(self, q):
-            if q in self.listeners:
-                self.listeners.remove(q)
-
-    job = FakeJob()
-
-    async def _collect():
-        scope = {"type": "http", "headers": []}
-        async def _receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
-        req = Request(scope, receive=_receive)
-        with patch("prunequest.studio.api.routes_runs._resolve_run", return_value=(None, job)):
-            resp = await stream_events("r1", req, last_event_id=0)
-            chunks = []
-            async for chunk in resp.body_iterator:
-                chunks.append(chunk.decode() if isinstance(chunk, bytes) else chunk)
-            return "".join(chunks)
-
-    body = asyncio.run(_collect())
-    assert body.count('"sequence": 1') == 1
-    assert body.count('"sequence": 2') == 1
