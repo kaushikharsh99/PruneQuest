@@ -342,3 +342,45 @@ def test_controller_rollback_preserves_layer_types_and_uses_get_layers(tmp_path)
     assert "retention" in result["status"]
     assert len(raw_layers) == 4
     assert alt_model.config.layer_types == hybrid_types
+
+
+def test_controller_uses_benchmark_metric_for_default_constraints(tmp_path):
+    config = PruneQuestConfig(output_dir=str(tmp_path))
+    config.pruning.retain = 0.9
+    bench = MagicMock(metric_name="perplexity", metric_direction="lower")
+    bench.name = "text"
+    controller = SearchController(config=config, adapter=MagicMock(), benchmarks=[bench])
+    spec = controller.constraints.constraints["text"]
+    assert spec.name == "perplexity"
+    assert not spec.higher_is_better
+    assert spec.check(8.0, 10.0)[0]
+    assert not spec.check(12.5, 10.0)[0]
+
+
+def test_controller_uses_metric_resolved_during_evaluation(tmp_path):
+    config = PruneQuestConfig(output_dir=str(tmp_path))
+    config.pruning.max_iterations = 1
+    config.pruning.max_candidates = 2
+    config.benchmark.split = "dev"
+    adapter = create_synthetic_adapter()
+    controller = SearchController(config=config, adapter=adapter)
+    controller.baseline_accuracy = 10.0
+    controller.baseline_params = adapter.count_parameters()
+
+    # Like LM Eval, resolve the metric when the first scores arrive.
+    scores = iter([8.0, 9.0, 12.5])
+
+    def evaluate(**kwargs):
+        controller.benchmark.metric_name = "perplexity"
+        controller.benchmark.metric_direction = "lower"
+        return EvaluationResult(total=16, correct=0, accuracy=next(scores))
+
+    controller.benchmark.evaluate = evaluate
+    rankings = [{"layer_idx": 1, "score": 0.1}, {"layer_idx": 2, "score": 0.2}]
+    with patch.object(controller.pruner, "analyze", return_value={"layer_rankings": rankings}):
+        result = controller.run()
+
+    assert "perplexity 12.5000 > max allowed" in result["status"]
+    rejected = controller.tracker.get_history_dataframe().iloc[-1]
+    assert rejected["iteration_id"] == "iter_1_prune_layer_1"
+    assert rejected["accuracy_retention_pct"] == 80.0

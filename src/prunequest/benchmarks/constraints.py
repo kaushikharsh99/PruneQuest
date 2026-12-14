@@ -5,6 +5,7 @@ Metric specifications and multi-benchmark retention constraints.
 from dataclasses import dataclass
 from typing import Dict, Any, Optional, Tuple
 from prunequest.benchmarks.base import EvaluationResult
+from prunequest.datasets.scorers import ScorerRegistry
 
 
 @dataclass
@@ -35,13 +36,19 @@ class MetricSpec:
                 return False, f"{self.name} {candidate_val:.4f} < min threshold {self.min_threshold:.4f}"
 
             required = baseline_val * self.retention
+            # LM Eval appends a filter name (e.g. "acc,none") to the metric.
+            metric = self.name.split(",", 1)[0].lower()
+            scorer = ScorerRegistry.get_scorer_info(metric)
+            bounded = scorer.is_bounded_0_1 if scorer else metric in {"accuracy", "acc", "acc_norm"}
+            score = f"{candidate_val:.2%}" if bounded else f"{candidate_val:.4f}"
+            target = f"{required:.2%}" if bounded else f"{required:.4f}"
             if candidate_val < required:
-                ret_pct = (candidate_val / baseline_val * 100.0) if baseline_val > 0 else 0.0
+                ret_pct = ScorerRegistry.compute_retention_pct(baseline_val, candidate_val)
                 return False, (
-                    f"{self.name} {candidate_val*100:.2f}% < required {required*100:.2f}% "
+                    f"{self.name} {score} < required {target} "
                     f"({ret_pct:.2f}% retained, minimum {self.retention*100:.1f}%)"
                 )
-            return True, f"{self.name} passed retention ({candidate_val*100:.2f}% >= {required*100:.2f}%)"
+            return True, f"{self.name} passed retention ({score} >= {target})"
         else:
             # For lower-is-better (e.g. perplexity: candidate <= baseline * (1 + allowed_degradation))
             if self.max_threshold is not None and candidate_val > self.max_threshold:
@@ -99,7 +106,9 @@ class ConstraintSuite:
                 "reason": reason,
                 "candidate_score": cand_res.accuracy,
                 "baseline_score": base_res.accuracy,
-                "retention_pct": (cand_res.accuracy / base_res.accuracy * 100.0) if base_res.accuracy > 0 else 0.0,
+                "retention_pct": ScorerRegistry.compute_retention_pct(
+                    base_res.accuracy, cand_res.accuracy, metric_spec.higher_is_better
+                ),
             }
 
             if not passed:

@@ -16,7 +16,7 @@ def test_metric_spec_higher_is_better():
     # 0.75 < 0.90 * 0.90 (0.81) -> fails
     passed, msg = spec.check(candidate_val=0.75, baseline_val=0.90)
     assert passed is False
-    assert "retention" in msg.lower() or "required" in msg.lower()
+    assert "75.00% < required 81.00%" in msg
 
 
 def test_metric_spec_lower_is_better():
@@ -58,3 +58,27 @@ def test_multi_benchmark_constraint_suite():
     assert all_passed is False
     assert details["gsm8k"]["passed"] is True
     assert details["arc"]["passed"] is False
+
+
+def test_lower_is_better_retention_and_failure_reason():
+    suite = ConstraintSuite({"text": MetricSpec(name="perplexity", higher_is_better=False, retention=0.9)})
+    baseline = {"text": EvaluationResult(total=1, correct=0, accuracy=10.0)}
+
+    for value, expected, retained in [(8.0, True, 125.0), (12.5, False, 80.0)]:
+        passed, details = suite.check_all(
+            {"text": EvaluationResult(total=1, correct=0, accuracy=value)}, baseline
+        )
+        assert passed is expected
+        assert details["text"]["retention_pct"] == retained
+    assert "perplexity 12.5000 > max allowed 11.0000" in details["text"]["reason"]
+
+
+def test_unbounded_score_is_not_formatted_as_accuracy():
+    passed, reason = MetricSpec(name="bleu", retention=0.9).check(30.0, 40.0)
+    assert not passed
+    assert "bleu 30.0000 < required 36.0000" in reason
+    assert "75.00% retained" in reason
+
+    passed, reason = MetricSpec(name="acc,none", retention=0.9).check(0.3, 0.4)
+    assert not passed
+    assert "30.00% < required 36.00%" in reason

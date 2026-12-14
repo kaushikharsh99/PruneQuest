@@ -8,7 +8,7 @@ Evaluation behavior is implemented in `src/prunequest/benchmarks/`. It includes 
 - Record the benchmark, split, sample limit, prompt format, scorer, and relevant model/tokenizer revisions when comparing results.
 - Small smoke subsets are useful for checking execution, not for strong quality claims.
 - Dataset sample ordering and split behavior are defined by each benchmark/dataset implementation; do not assume the same partition sizes across tasks.
-- Retention values are meaningful only alongside the baseline metric and its direction. Review `benchmarks/constraints.py` and the selected benchmark implementation.
+- For positive scores, block pruning reports retention as 100 × candidate / baseline for higher-is-better metrics and 100 × baseline / candidate for lower-is-better metrics. For example, a drop in perplexity from 10 to 8 gives 125% retention. The acceptance check still uses the configured limit on degradation.
 - FLAP and JIPO use `evaluation.benchmark` for both baseline and candidate acceptance checks, evaluate its `dev` split, and store the benchmark and metric names in results and SQLite trial records. These strategies require a higher-is-better metric.
 
 ## Discover tasks

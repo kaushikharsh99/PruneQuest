@@ -10,6 +10,7 @@ from typing import Dict, Any, Optional, List, Union, Callable
 import torch
 
 from prunequest.config import PruneQuestConfig
+from prunequest.datasets.scorers import ScorerRegistry
 from prunequest.events import EventBus, EventCategory, EventPhase, check_cancelled, emit_event
 from prunequest.exceptions import BenchmarkError
 from prunequest.models.base import BaseModelAdapter
@@ -84,11 +85,16 @@ class SearchController:
 
         # Multi-benchmark constraints
         self.constraints: ConstraintSuite = constraints or ConstraintSuite()
-        if not self.constraints.constraints:
-            for b_name in self.benchmarks:
+        self._default_constraints = not self.constraints.constraints
+        if self._default_constraints:
+            for b_name, benchmark in self.benchmarks.items():
                 self.constraints.add_constraint(
                     b_name,
-                    MetricSpec(name=b_name, higher_is_better=True, retention=config.pruning.retain),
+                    MetricSpec(
+                        name=benchmark.metric_name,
+                        higher_is_better=benchmark.metric_direction != "lower",
+                        retention=config.pruning.retain,
+                    ),
                 )
 
         self.baselines: Dict[str, EvaluationResult] = {}
@@ -96,6 +102,13 @@ class SearchController:
         self.baseline_params: Optional[int] = None
         self.accepted_checkpoints: List[Dict[str, Any]] = []
         self._restored_from_tracker: bool = False
+
+    def _sync_metric(self, name: str, benchmark: BaseBenchmark) -> None:
+        # LM Eval resolves its metric only after evaluation. Keep explicit constraints intact.
+        if self._default_constraints:
+            spec = self.constraints.constraints[name]
+            spec.name = benchmark.metric_name
+            spec.higher_is_better = benchmark.metric_direction != "lower"
 
     @property
     def benchmark(self) -> Optional[BaseBenchmark]:
@@ -142,6 +155,7 @@ class SearchController:
                 max_samples=eval_samples,
                 device=self.adapter.device,
             )
+            self._sync_metric(b_name, benchmark)
             self.baselines[b_name] = eval_res
             combined_scores.append(eval_res.accuracy)
 
@@ -281,7 +295,7 @@ class SearchController:
                 break
 
             best_candidate = None
-            best_screen_score = -1.0
+            best_screen_score = float("-inf")
 
             # 3. Phase 1: Fast Screening across candidate pool
             for cand_idx, cand in enumerate(cands, start=1):
@@ -361,8 +375,9 @@ class SearchController:
                     cancel_check=self.cancel_check,
                 )
 
-                if screen_res.accuracy > best_screen_score:
-                    best_screen_score = screen_res.accuracy
+                score = -screen_res.accuracy if primary_bench.metric_direction == "lower" else screen_res.accuracy
+                if score > best_screen_score:
+                    best_screen_score = score
                     best_candidate = cand
 
             if best_candidate is None:
@@ -397,6 +412,7 @@ class SearchController:
                     max_samples=val_samples,
                     device=self.adapter.device,
                 )
+                self._sync_metric(b_name, benchmark)
                 candidate_eval_results[b_name] = cand_res
 
             # Multi-benchmark constraint checking
@@ -406,7 +422,12 @@ class SearchController:
             remaining_layers = len(self.adapter.get_layers())
             iter_id = f"iter_{iteration}_{best_candidate.candidate_id}"
             parent_id = "baseline" if iteration == 1 else f"iter_{iteration-1}"
-            retention_pct = (primary_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
+            if primary_bench.name in details:
+                retention_pct = details[primary_bench.name]["retention_pct"]
+            else:
+                retention_pct = ScorerRegistry.compute_retention_pct(
+                    self.baseline_accuracy, primary_res.accuracy, primary_bench.metric_direction != "lower"
+                )
             compression_pct = (
                 ((self.baseline_params - prune_res.params_after) / self.baseline_params) * 100.0
                 if self.baseline_params
