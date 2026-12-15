@@ -90,6 +90,21 @@ class MLPSlicer:
         else:
             raise AttributeError("Unsupported model architecture: layers not found.")
 
+        # Reject non-uniform plans before mutating the model: standard Hugging Face
+        # checkpoint serialization cannot describe different intermediate widths per layer.
+        widths = set()
+        for l_idx, keep_idx in plan.keep_indices.items():
+            if active_channels is not None and l_idx in active_channels:
+                curr_active = set(active_channels[l_idx])
+                widths.add(sum(1 for ch in keep_idx if ch in curr_active))
+            else:
+                widths.add(len(keep_idx))
+        if len(widths) > 1:
+            raise ValueError(
+                "Non-uniform MLP pruning plans are not supported for checkpoint serialization; "
+                "use uniform allocation so every layer keeps the same number of channels."
+            )
+
         total_removed_params = 0
         layer_sizes = {}
         new_active = {}
