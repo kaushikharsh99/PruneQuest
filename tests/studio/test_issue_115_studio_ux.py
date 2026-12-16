@@ -5,16 +5,17 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from prunequest.benchmarks.registry import BenchmarkRegistry
+from prunequest.benchmarks.gsm8k import GSM8KBenchmark
 from prunequest.studio.schemas import OptimizationPreflightRequest, StartOptimizationRequest
 from prunequest.studio.server import create_app
 
 
-def test_dynamic_benchmarks_from_registry():
+def test_dynamic_benchmarks_from_registry(monkeypatch):
+    monkeypatch.setitem(BenchmarkRegistry._native_registry, "custom_bench", GSM8KBenchmark)
     app = create_app()
     client = TestClient(app)
-
-    with patch("prunequest.studio.api.routes_benchmarks.BenchmarkRegistry.list_benchmarks", return_value=["gsm8k", "custom_bench"]):
-        res = client.get("/api/v1/benchmarks")
+    res = client.get("/api/v1/benchmarks")
 
     assert res.status_code == 200
     names = [b["name"] for b in res.json()]

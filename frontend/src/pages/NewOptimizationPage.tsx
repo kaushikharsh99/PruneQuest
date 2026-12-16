@@ -202,6 +202,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     }
   };
 
+  const needsLmEval = benchmarks.some((b) => b.requires_extra === 'eval' && b.available === false);
   const query = benchmarkQuery.trim().toLowerCase();
   const visibleBenchmarks = benchmarks.filter((benchmark) =>
     [benchmark.name, benchmark.category, benchmark.description].some((value) =>
@@ -378,6 +379,12 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   {visibleBenchmarks.length} of {benchmarks.length} benchmarks · Selected: {selectedBenchmark}
                 </p>
               </div>
+              {needsLmEval && (
+                <p id="lm-eval-hint" className="text-xs text-stone-700">
+                  To enable LM Eval benchmarks, run <code>pip install 'prunequest[eval]'</code> in
+                  the environment running Studio, then restart Studio.
+                </p>
+              )}
               {visibleBenchmarks.length === 0 && (
                 <p className="text-xs text-stone-600">{query ? 'No benchmarks match your search.' : 'No catalog benchmarks available.'}</p>
               )}
@@ -386,10 +393,12 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 {visibleBenchmarks.map((b) => (
                   <label
                     key={b.name}
-                    className={`block p-3.5 rounded-xl border cursor-pointer transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
-                      selectedBenchmark === b.name
-                        ? 'border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
-                        : 'border-surface-border bg-surface-50 hover:bg-surface-100'
+                    className={`block p-3.5 rounded-xl border transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
+                      b.available === false
+                        ? 'border-surface-border bg-surface-100 cursor-not-allowed'
+                        : selectedBenchmark === b.name
+                          ? 'cursor-pointer border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
+                          : 'cursor-pointer border-surface-border bg-surface-50 hover:bg-surface-100'
                     }`}
                   >
                     <input
@@ -397,12 +406,19 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                       name="benchmark"
                       value={b.name}
                       checked={selectedBenchmark === b.name}
+                      disabled={b.available === false}
+                      aria-describedby={b.available === false ? 'lm-eval-hint' : undefined}
                       onChange={() => setSelectedBenchmark(b.name)}
                       className="sr-only"
                     />
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-stone-900 text-sm">{b.name}</span>
-                      {b.recommended && (
+                      {b.requires_extra === 'eval' && (
+                        <span className="text-xs font-medium text-stone-700">
+                          {b.available === false ? 'Unavailable · LM Eval extra required' : 'LM Eval'}
+                        </span>
+                      )}
+                      {b.recommended && b.available !== false && (
                         <span className="text-[10px] font-bold uppercase tracking-wider bg-sage-200 text-sage-800 px-1.5 py-0.5 rounded">
                           Recommended
                         </span>

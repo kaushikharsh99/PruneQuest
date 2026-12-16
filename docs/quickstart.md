@@ -55,6 +55,12 @@ The package also provides `block-based` / `block` commands, `flap` / `flap-based
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for editable installation, linting, and test commands. The [documentation index](index.md) links to architecture, compatibility, benchmark, and pruning details.
 
+## LM Eval benchmarks in Studio
+
+Native benchmarks such as `gsm8k` work without the `eval` extra. If Studio
+shows an LM Eval benchmark as unavailable, run `pip install 'prunequest[eval]'`
+in the environment running Studio, then restart Studio.
+
 ## Use a custom dataset in Studio
 
 In **New Optimization**, choose **Custom Dataset** and enter a local dataset path or Hugging Face dataset ID. Select **Inspect and preview dataset** to check the inferred columns and read sample prompts and expected targets. Use the optional column fields if the inferred mapping needs correction.

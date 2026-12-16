@@ -2,7 +2,7 @@
 Pydantic schemas for PruneQuest Studio API.
 """
 
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -45,6 +45,8 @@ class BenchmarkInfo(BaseModel):
     description: str
     category: str
     recommended: bool = False
+    available: bool = True
+    requires_extra: Optional[Literal["eval"]] = None
 
 
 class DatasetInspectRequest(BaseModel):

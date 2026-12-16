@@ -32,6 +32,8 @@ export interface BenchmarkInfo {
   description: string;
   category: string;
   recommended: boolean;
+  available: boolean;
+  requires_extra: 'eval' | null;
 }
 
 export interface DatasetInput {

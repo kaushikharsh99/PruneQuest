@@ -76,7 +76,8 @@ class BenchmarkRegistry:
         )
 
     @classmethod
-    def list_benchmarks(cls) -> Dict[str, Dict[str, Any]]:
+    def list_benchmarks(cls, *, include_unavailable: bool = False) -> Dict[str, Dict[str, Any]]:
+        """List usable tasks, or include optional tasks for discovery in Studio."""
         results = {}
         # Native benchmarks
         for k, v in cls._native_registry.items():
@@ -88,14 +89,20 @@ class BenchmarkRegistry:
             }
 
         # LM-Eval popular tasks
-        if LM_EVAL_AVAILABLE:
+        if LM_EVAL_AVAILABLE or include_unavailable:
             for task in ["arc_challenge", "arc_easy", "hellaswag", "mmlu", "truthfulqa_mc2", "winogrande"]:
-                results[task] = {
+                # Bare names resolve to native adapters first in get_benchmark().
+                if task in results:
+                    continue
+                metadata = {
                     "source": "lm_evaluation_harness",
                     "metric_name": "acc,none",
                     "metric_direction": "higher",
                     "requires_generation": False,
                 }
+                if include_unavailable:
+                    metadata["available"] = LM_EVAL_AVAILABLE
+                results[task] = metadata
 
         return results
 

@@ -55,23 +55,26 @@ class DatasetActionRequest(BaseModel):
 
 @router.get("/benchmarks", response_model=List[BenchmarkInfo])
 def get_benchmarks():
-    """Returns supported benchmarks dynamically from BenchmarkRegistry."""
+    """List benchmarks with availability for the current Studio installation."""
     known = {b.name: b for b in DEFAULT_BENCHMARKS}
-    result: List[BenchmarkInfo] = list(DEFAULT_BENCHMARKS)
-    try:
-        registered = BenchmarkRegistry.list_benchmarks()
-    except Exception:
-        registered = []
-    for name in registered:
-        if name not in known:
-            result.append(
-                BenchmarkInfo(
-                    name=name,
-                    description=f"Registered PruneQuest benchmark '{name}'",
-                    category="registered",
-                    recommended=False,
-                )
-            )
+    registered = BenchmarkRegistry.list_benchmarks(include_unavailable=True)
+    names = dict.fromkeys((*known, *registered))
+    result = []
+    for name in names:
+        metadata = registered.get(name)
+        if metadata is None:
+            continue
+        is_harness = metadata["source"] == "lm_evaluation_harness"
+        available = metadata.get("available", True)
+        info = known.get(name) or BenchmarkInfo(
+            name=name,
+            description=f"Registered PruneQuest benchmark '{name}'",
+            category="registered",
+        )
+        result.append(info.model_copy(update={
+            "available": available,
+            "requires_extra": "eval" if is_harness else None,
+        }))
     return result
 
 
