@@ -32,7 +32,7 @@ try:
     from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
 
     path = {repr(checkpoint_dir)}
-    dev = '{device}'
+    dev = {repr(device)}
     prompt = {repr(prompt)}
     max_tokens = {int(max_new_tokens)}
 
@@ -72,10 +72,11 @@ try:
         raise ValueError("Model generated empty response")
 
     # 7. Check Optional PruneQuest Metadata
-    meta_path = os.path.join(path, "prunequest_metadata.json")
-    if os.path.exists(meta_path):
-        with open(meta_path, "r", encoding="utf-8") as f:
-            _ = json.load(f)
+    for metadata_filename in ("provenance.json", "prunequest_metadata.json"):
+        meta_path = os.path.join(path, metadata_filename)
+        if os.path.exists(meta_path):
+            with open(meta_path, "r", encoding="utf-8") as f:
+                _ = json.load(f)
 
     params = sum(p.numel() for p in model.parameters())
     print(f"VALIDATION_OK|{{params}}|{{text}}")
