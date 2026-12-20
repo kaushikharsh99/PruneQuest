@@ -51,6 +51,25 @@ def test_extract_gold_answer():
     assert extract_gsm8k_gold_answer(ans_commas) == "1250"
 
 
+@pytest.mark.parametrize(
+    ("fraction", "expected", "correct", "wrong"),
+    [
+        ("3/4", "3/4", "0.75", "4"),
+        ("−3/4", "-3/4", "-0.75", "0.75"),
+        ("-.5/2", "-0.5/2", "-0.25", "2.5"),
+        ("- 3 / 4", "-3 / 4", "-0.75", "0.75"),
+        (r"\frac{3}{4}", r"\frac{3}{4}", "0.75", "4"),
+        (r"-\frac{3}{4}", r"\frac{-3}{4}", "-0.75", "0.75"),
+        (r"-\frac{-3}{4}", r"\frac{3}{4}", "0.75", "-0.75"),
+    ],
+)
+def test_gsm8k_unmarked_fraction(fraction, expected, correct, wrong):
+    gold = f"After 2 steps the answer is {fraction}."
+    assert extract_gsm8k_gold_answer(gold) == expected
+    assert verify_gsm8k_answer(rf"\boxed{{{correct}}}", gold)[0]
+    assert not verify_gsm8k_answer(rf"\boxed{{{wrong}}}", gold)[0]
+
+
 def test_gsm8k_verification_logic():
     bench = GSM8KBenchmark()
 

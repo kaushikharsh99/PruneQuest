@@ -79,15 +79,28 @@ def clean_math_answer(raw_str: str) -> str:
 
 def extract_gsm8k_gold_answer(answer_str: str) -> str:
     """
-    Extract the gold numerical answer from GSM8K format (after '####').
+    Extract the answer after '####', or the last number or fraction if unmarked.
     """
     if not answer_str:
         return ""
     if "####" in answer_str:
         ans = answer_str.split("####")[-1].strip().replace(",", "")
         return clean_math_answer(ans)
-    nums = re.findall(r"-?\d+(?:\.\d+)?", answer_str.replace(",", ""))
-    return clean_math_answer(nums[-1]) if nums else clean_math_answer(answer_str.strip())
+    # Keep each fraction together when selecting the last numeric answer.
+    decimal = r"(?:\d+(?:\.\d+)?|\.\d+)"
+    signed = rf"(?:[-−]\s*)?{decimal}"
+    latex = rf"\\frac\{{{signed}\}}\{{{signed}\}}"
+    slash = rf"{decimal}\s*/\s*{signed}"
+    nums = re.findall(rf"(?:[-−]\s*)?(?:{latex}|{slash})|-?\d+(?:\.\d+)?", answer_str.replace(",", ""))
+    if not nums:
+        return clean_math_answer(answer_str)
+    # Normalize fraction components for parse_numeric_value, including an outer minus.
+    answer = re.sub(r"[-−]\s*", "-", nums[-1])
+    answer = re.sub(r"(?<!\d)\.", "0.", answer)
+    if answer.startswith(r"-\frac{"):
+        rest = answer.removeprefix(r"-\frac{")
+        return r"\frac{" + (rest[1:] if rest.startswith("-") else "-" + rest)
+    return clean_math_answer(answer)
 
 
 def parse_numeric_value(s: str) -> Optional[float]:
