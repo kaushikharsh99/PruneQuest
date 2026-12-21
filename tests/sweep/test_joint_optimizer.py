@@ -323,7 +323,7 @@ def test_joint_optimizer_block_failure_lock_and_cumulative_flap(tmp_path):
     assert second["params_after"] < first["params_after"]
 
 
-def test_joint_optimizer_resume(tmp_path):
+def test_joint_optimizer_resume(tmp_path, monkeypatch):
     ckpt_dir = tmp_path / "checkpoints" / "flap_only_iter_1"
     ckpt_dir.mkdir(parents=True)
     (ckpt_dir / "model.safetensors").touch()
@@ -409,6 +409,7 @@ def test_joint_optimizer_resume(tmp_path):
     optimizer.cached_flap_scores = {i: torch.arange(64, dtype=torch.float32) for i in range(4)}
     optimizer.profiles_valid = True
 
+    monkeypatch.setattr(optimizer, "_refresh_profiles", lambda: None)
     dummy_reloaded_model = DummyModel(num_layers=4, hidden_size=32, intermediate_size=56)
 
     with patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=dummy_reloaded_model):
@@ -525,3 +526,56 @@ def test_joint_trial_accounts_for_entire_model_before_rollback(tmp_path, monkeyp
     assert trial["params_removed"] == removed
     actual = before - removed if status == "accepted" else before
     assert sum(p.numel() for p in model.parameters()) == actual
+
+
+def test_baseline_only_resume_preserves_rejected_layer(tmp_path, monkeypatch):
+    cfg = JointSweepConfig(output_dir=str(tmp_path), pruning=JointPruningConfig(retention=0.95))
+    cfg.model.device = "cpu"
+
+    def make_optimizer():
+        opt = JointIncrementalOptimizer(cfg)
+        opt.model = DummyModel(num_layers=3, hidden_size=4, intermediate_size=8)
+        opt.baseline_accuracy = 0.8
+        opt.baseline_loss = 1.0
+        opt.baseline_params = sum(p.numel() for p in opt.model.parameters())
+        return opt
+
+    first = make_optimizer()
+    candidate = JointCandidate(candidate_type="block_only", block_idx=1, plan=None, estimated_params_removed=1)
+    monkeypatch.setattr(first, "_propose_candidates", lambda: {"block_only": candidate})
+    monkeypatch.setattr(
+        "prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss",
+        lambda *a, **kw: SimpleNamespace(loss=10.0),
+    )
+    first.optimize(max_iterations=1, resume=False)
+
+    resumed = make_optimizer()
+    seen = []
+
+    def observe():
+        seen.append((resumed.failed_block_indices.copy(), resumed.consecutive_block_failures))
+        return {}
+
+    monkeypatch.setattr(resumed, "_propose_candidates", observe)
+    resumed.optimize(max_iterations=2, resume=True)
+    assert seen == [({1}, 1)]
+    assert resumed.tracker.records[-1]["block_idx"] == 1
+    assert resumed.tracker.get_latest_accepted() is None
+
+
+def test_resume_remaps_failed_layer_indices_after_accepted_block(tmp_path):
+    cfg = JointSweepConfig(output_dir=str(tmp_path))
+    opt = JointIncrementalOptimizer(cfg)
+    for trial_id, parent_id, status, idx in [
+        ("first_failure", "baseline", "rejected_retention", 3),
+        ("accepted", "baseline", "accepted", 1),
+        ("last_failure", "accepted", "rejected_screen", 0),
+    ]:
+        opt.tracker.log_trial({
+            "trial_id": trial_id, "parent_id": parent_id, "action_type": "block_only", "status": status,
+            "block_idx": idx,
+        })
+    resumed = JointIncrementalOptimizer(cfg)
+    resumed._restore_block_history("accepted")
+    assert resumed.failed_block_indices == {0, 2}
+    assert resumed.consecutive_block_failures == 1
