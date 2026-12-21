@@ -315,7 +315,12 @@ def test_joint_optimizer_block_failure_lock_and_cumulative_flap(tmp_path):
     accepted_trials = [r for r in optimizer.tracker.records if r.get("status") == "accepted" and r.get("action_type") != "baseline"]
     assert len(accepted_trials) == 2
     assert accepted_trials[0]["params_removed"] > 0
-    assert accepted_trials[1]["params_removed"] > accepted_trials[0]["params_removed"]
+    first, second = accepted_trials
+    assert first["params_before"] == optimizer.baseline_params
+    assert second["params_before"] == first["params_after"]
+    for trial in accepted_trials:
+        assert trial["params_removed"] == trial["params_before"] - trial["params_after"]
+    assert second["params_after"] < first["params_after"]
 
 
 def test_joint_optimizer_resume(tmp_path):
@@ -478,3 +483,45 @@ def test_rejected_fallback_trial_persists_counts_before_rollback(tmp_path, monke
         assert trial["accuracy"] == pytest.approx(0.4)
         assert trial["accuracy_retention_pct"] == pytest.approx(50.0)
         assert trial["elapsed_time_sec"] == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("status", ["rejected_screen", "rejected_retention", "accepted"])
+def test_joint_trial_accounts_for_entire_model_before_rollback(tmp_path, monkeypatch, status):
+    cfg = JointSweepConfig(output_dir=str(tmp_path), pruning=JointPruningConfig(retention=0.95))
+    cfg.model.device = "cpu"
+    optimizer = JointIncrementalOptimizer(cfg)
+    model = DummyModel(num_layers=3, hidden_size=4, intermediate_size=8)
+    model.embedding = nn.Embedding(11, 4)
+    model.model.layers[2].extra = nn.Linear(4, 3, bias=False)
+    optimizer.model = model
+    optimizer.baseline_accuracy = 0.8
+    optimizer.baseline_loss = 1.0
+    before = sum(p.numel() for p in model.parameters())
+    removed = sum(p.numel() for p in model.model.layers[1].parameters())
+    optimizer.baseline_params = before
+    candidate = JointCandidate(
+        candidate_type="joint", block_idx=1, plan=None, estimated_params_removed=1,
+    )
+    monkeypatch.setattr(optimizer, "_propose_candidates", lambda: {"joint": candidate})
+    monkeypatch.setattr(optimizer, "_get_screening_loss_threshold", lambda: 1.5)
+    loss = 2.0 if status == "rejected_screen" else 1.0
+    monkeypatch.setattr(
+        "prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss",
+        lambda *args, **kwargs: SimpleNamespace(loss=loss),
+    )
+    accuracy = 0.8 if status == "accepted" else 0.4
+    monkeypatch.setattr(
+        optimizer, "_evaluate_benchmark",
+        lambda: SimpleNamespace(accuracy=accuracy, total_time_sec=0.1),
+    )
+    monkeypatch.setattr("prunequest.sweep.optimizer.CheckpointExporter.export_model", lambda *a, **kw: None)
+    monkeypatch.setattr("prunequest.sweep.optimizer.CheckpointValidator.validate", lambda *a, **kw: (True, "OK"))
+    optimizer.optimize(max_iterations=1, resume=False)
+
+    [trial] = [r for r in JointExperimentTracker(str(tmp_path)).records if r["action_type"] == "joint"]
+    assert trial["status"] == status
+    assert trial["params_before"] == before
+    assert trial["params_after"] == before - removed
+    assert trial["params_removed"] == removed
+    actual = before - removed if status == "accepted" else before
+    assert sum(p.numel() for p in model.parameters()) == actual
