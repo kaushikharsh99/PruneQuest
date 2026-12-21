@@ -286,6 +286,9 @@ prunequest full-pass \
   --resume
 ```
 
+For JIPO, `pruning.max_consecutive_block_failures` in the sweep YAML defaults to 2. Set it to 1 to stop block pruning after the first rejected layer. A successful block removal resets the counter; FLAP and attention candidates remain eligible when block pruning stops.
+
+
 #### FLAP-Based: Structured Width / MLP Channel Pruning
 Fluctuation-based Adaptive Structured Pruning on SwiGLU MLP intermediate projections with automatic step-back halving ($5\% \to 2.5\% \to 1.25\% \to 0.6125\%$) and VRAM-aware batched evaluation:
 ```bash

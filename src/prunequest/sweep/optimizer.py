@@ -336,7 +336,9 @@ class JointIncrementalOptimizer:
                 return
             self.failed_block_indices.add(block_idx)
         self.consecutive_block_failures += 1
-        self.block_pruning_exhausted = self.consecutive_block_failures >= 1
+        self.block_pruning_exhausted = (
+            self.consecutive_block_failures >= self.config.pruning.max_consecutive_block_failures
+        )
 
     def _record_block_removal(self, block_idx: Optional[int]) -> None:
         """Retain failures for surviving layers in their new coordinates."""

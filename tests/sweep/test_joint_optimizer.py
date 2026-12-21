@@ -256,6 +256,7 @@ def test_joint_optimizer_block_failure_lock_and_cumulative_flap(tmp_path):
         output_dir=str(tmp_path / "sweep_run_fallback"),
         pruning=JointPruningConfig(
             max_iterations=2,
+            max_consecutive_block_failures=1,
             initial_flap_ratio=0.05,
             retention=0.95,
             min_remaining_layers=2,
@@ -341,6 +342,7 @@ def test_joint_optimizer_resume(tmp_path, monkeypatch):
         output_dir=str(tmp_path),
         pruning=JointPruningConfig(
             max_iterations=2,
+            max_consecutive_block_failures=1,
             initial_flap_ratio=0.05,
             retention=0.95,
             min_remaining_layers=2,
@@ -579,3 +581,46 @@ def test_resume_remaps_failed_layer_indices_after_accepted_block(tmp_path):
     resumed._restore_block_history("accepted")
     assert resumed.failed_block_indices == {0, 2}
     assert resumed.consecutive_block_failures == 1
+
+
+@pytest.mark.parametrize(("limit", "attempted"), [(1, [0]), (2, [0, 1])])
+def test_block_retry_limit_tries_a_different_layer(tmp_path, monkeypatch, limit, attempted):
+    cfg = JointSweepConfig(
+        output_dir=str(tmp_path),
+        pruning=JointPruningConfig(min_remaining_layers=2, max_consecutive_block_failures=limit),
+    )
+    cfg.model.device = "cpu"
+    opt = JointIncrementalOptimizer(cfg)
+    opt.model = DummyModel(num_layers=4, hidden_size=4, intermediate_size=8)
+    opt.baseline_accuracy = 0.8
+    opt.baseline_loss = 1.0
+    opt.baseline_params = sum(p.numel() for p in opt.model.parameters())
+    opt.cached_block_scores = [{"layer_idx": i, "score": i / 10} for i in range(4)]
+    monkeypatch.setattr(opt, "_refresh_profiles", lambda: None)
+    monkeypatch.setattr(
+        "prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss",
+        lambda *a, **kw: SimpleNamespace(loss=10.0),
+    )
+    monkeypatch.setattr("prunequest.sweep.optimizer.CheckpointValidator.validate", lambda *a, **kw: (True, "OK"))
+
+    opt.optimize(max_iterations=3, resume=False)
+
+    trials = [r for r in opt.tracker.records if r["action_type"] == "block_only"]
+    assert [r["block_idx"] for r in trials] == attempted
+    assert opt.failed_block_indices == set(attempted)
+    assert opt.consecutive_block_failures == limit
+    assert opt.block_pruning_exhausted
+    assert len(opt.model.model.layers) == 4
+
+
+def test_joint_retry_limit_config_round_trip(tmp_path):
+    from pydantic import ValidationError
+
+    assert JointPruningConfig().max_consecutive_block_failures == 2
+    with pytest.raises(ValidationError, match="max_consecutive_block_failures"):
+        JointPruningConfig(max_consecutive_block_failures=0)
+
+    cfg = JointSweepConfig(pruning=JointPruningConfig(max_consecutive_block_failures=1))
+    path = str(tmp_path / "joint.yaml")
+    cfg.to_yaml(path)
+    assert JointSweepConfig.from_yaml(path).pruning.max_consecutive_block_failures == 1

@@ -19,6 +19,9 @@ class JointPruningConfig(BaseModel):
     maximum_total_flap_ratio: float = Field(default=0.25, gt=0.0, le=1.0, description="Maximum cumulative MLP width pruning ratio")
     backoff_factor: float = Field(default=0.5, gt=0.0, lt=1.0, description="Reduction factor applied to FLAP step on rejection")
     max_block_removals: int = Field(default=4, ge=0, description="Maximum total transformer blocks to excise")
+    max_consecutive_block_failures: int = Field(
+        default=2, ge=1, description="Rejected block layers allowed before locking block pruning",
+    )
     min_remaining_layers: int = Field(default=4, gt=0, description="Minimum transformer layers that must be retained")
     retention: float = Field(default=0.95, ge=0.0, le=1.0, description="Minimum benchmark accuracy retention ratio")
     max_iterations: int = Field(default=10, gt=0, description="Maximum joint optimization iterations")
