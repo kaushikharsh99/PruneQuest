@@ -125,8 +125,15 @@ class JointExperimentTracker:
             for row in cursor.fetchall():
                 rec = dict(row)
                 self.records.append(rec)
-                if rec.get("status") == "accepted":
+                status = rec.get("status")
+                if status == "accepted":
                     self.update_pareto_frontier(rec)
+                    if rec.get("action_type") == "joint":
+                        self.record_joint_evaluation_savings()
+                if status in {"accepted", "rejected_retention"}:
+                    self.record_full_evaluation()
+                elif status == "rejected_screen":
+                    self.record_screening_rejection_savings()
 
     def log_trial(self, record: Dict[str, Any]):
         """Records a trial into memory and SQLite."""

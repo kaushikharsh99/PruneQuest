@@ -1064,6 +1064,7 @@ class JointIncrementalOptimizer:
                         max_length=self.config.calibration.max_length,
                     )
                     loss_thresh = self._get_screening_loss_threshold()
+                    alt_loss_finite = alt_screen.loss is not None and math.isfinite(alt_screen.loss)
                     trial = {
                         "trial_id": alt_id,
                         "iteration": iteration,
@@ -1072,10 +1073,9 @@ class JointIncrementalOptimizer:
                         "parent_id": parent_id,
                         "operation_description": alt_desc,
                         "params_before": current_model_params,
-                        "screening_loss": alt_screen.loss,
+                        "screening_loss": alt_screen.loss if alt_loss_finite else None,
                     }
 
-                    alt_loss_finite = alt_screen.loss is not None and math.isfinite(alt_screen.loss)
                     if not alt_loss_finite or alt_screen.loss > loss_thresh:
                         alt_reason = (
                             f"Screening loss {alt_screen.loss:.3f} exceeded threshold {loss_thresh:.3f}"

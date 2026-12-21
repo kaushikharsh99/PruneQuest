@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- JIPO records rejected fallbacks with full-model parameter counts, restores failed layers on resume, and uses a configurable block retry limit. Rejected trials remain in reports but no longer appear on the accepted Pareto frontier.
 - FLAP and JIPO now use the configured development benchmark for baseline and candidate acceptance, and persist its identity with results.
 - Benchmark partitions now follow the configured calibration sizes, so calibration/screening rows no longer leak into the acceptance slice; datasets smaller than the configured partitions shrink the dev slice instead of aborting, and the configured batch size is used for generation.
 - Evaluation no longer touches CUDA state when the run targets a CPU device.

@@ -29,6 +29,8 @@ def test_pareto_frontier_calculation():
         {"params_after": 900000, "accuracy": 0.940, "status": "rejected"},
         {"params_after": 850000, "accuracy": 0.930, "status": "accepted"},
         {"params_after": 850000, "accuracy": 0.910, "status": "rejected"},
+        {"params_after": 700000, "accuracy": 0.900, "status": "rejected_retention"},
+        {"params_after": 600000, "accuracy": 0.000, "status": "rejected_screen"},
     ]
 
     pareto = UnifiedReportGenerator._compute_pareto_frontier(records)
@@ -224,6 +226,11 @@ def test_results_without_history_do_not_count_as_candidate_decisions():
             ] == [("baseline", "baseline"), ("best", "summary")]
         assert os.path.isfile(reports["accuracy_plot"])
         assert os.path.isfile(reports["pareto_plot"])
+        points = UnifiedReportGenerator._compute_pareto_frontier([
+            {"params_after": 100, "accuracy": 0.9, "status": "baseline"},
+            {"params_after": 80, "accuracy": 0.8, "status": "summary"},
+        ])
+        assert [p["status"] for p in points] == ["baseline", "summary"]
 
 
 def test_summary_omits_unavailable_checkpoint_loading() -> None:

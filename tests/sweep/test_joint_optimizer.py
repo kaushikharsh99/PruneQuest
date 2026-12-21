@@ -104,6 +104,11 @@ def test_joint_and_fallback_reject_nonfinite_candidates(tmp_path, loss):
         evaluate.assert_not_called()
         assert screen.call_count >= 2
     assert optimizer.tracker.get_summary_metrics()["evaluations_saved_by_screening"] >= 2
+    reloaded = JointExperimentTracker(str(tmp_path))
+    rejected = [r for r in reloaded.records if r["status"] == "rejected_screen"]
+    assert {r["action_type"] for r in rejected} >= {"joint", "flap_only"}
+    assert all(r["screening_loss"] is None for r in rejected)
+    assert all(r["rejection_reason"] == "Screening loss is non-finite" for r in rejected)
 
 
 @pytest.mark.parametrize("loss", [None, float("nan"), float("inf"), -float("inf")])
@@ -624,3 +629,26 @@ def test_joint_retry_limit_config_round_trip(tmp_path):
     path = str(tmp_path / "joint.yaml")
     cfg.to_yaml(path)
     assert JointSweepConfig.from_yaml(path).pruning.max_consecutive_block_failures == 1
+
+
+def test_tracker_recovers_evaluation_counts_without_frontier_pollution(tmp_path):
+    tracker = JointExperimentTracker(str(tmp_path))
+    for trial_id, action, status, params, accuracy in [
+        ("baseline", "baseline", "accepted", 1000, 0.8),
+        ("joint", "joint", "accepted", 800, 0.79),
+        ("screened", "block_only", "rejected_screen", 600, 0.0),
+        ("validated", "block_only", "rejected_retention", 500, 0.7),
+    ]:
+        tracker.log_trial({
+            "trial_id": trial_id, "action_type": action, "status": status,
+            "params_after": params, "accuracy": accuracy,
+        })
+    reloaded = JointExperimentTracker(str(tmp_path))
+    metrics = reloaded.get_summary_metrics()
+    assert metrics["total_trials"] == 4
+    assert metrics["accepted_trials"] == 2
+    assert metrics["full_evaluations_executed"] == 3
+    assert metrics["evaluations_saved_by_joint"] == 1
+    assert metrics["evaluations_saved_by_screening"] == 1
+    assert metrics["pareto_points"] == 2
+    assert {r["trial_id"] for r in reloaded.pareto_frontier} == {"baseline", "joint"}

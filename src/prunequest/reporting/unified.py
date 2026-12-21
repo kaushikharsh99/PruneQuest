@@ -282,7 +282,12 @@ model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype="auto", dev
         Computes the true non-dominated Pareto frontier points from candidate records.
         Minimizes parameter count and maximizes accuracy.
         """
-        valid = [r for r in records if r.get("params_after", 0) > 0 and r.get("accuracy", 0.0) >= 0.0]
+        valid = [
+            r for r in records
+            if r.get("status") in {"accepted", "baseline", "summary"}
+            and r.get("params_after", 0) > 0
+            and r.get("accuracy", 0.0) >= 0.0
+        ]
         if not valid:
             return []
 
@@ -339,9 +344,14 @@ model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype="auto", dev
         pareto_points = cls._compute_pareto_frontier(records)
         if pareto_points:
             plt.figure(figsize=(8, 4.8))
-            all_p = [r["params_after"] / 1e6 for r in records]
-            all_a = [r["accuracy"] * 100 for r in records]
-            label = "Summary Results" if summary_only else "Explored Candidates"
+            measured = [
+                r for r in records if r.get("status") in {
+                    "accepted", "baseline", "summary", "rejected", "rejected_retention",
+                }
+            ]
+            all_p = [r["params_after"] / 1e6 for r in measured]
+            all_a = [r["accuracy"] * 100 for r in measured]
+            label = "Summary Results" if summary_only else "Evaluated Candidates"
             plt.scatter(all_p, all_a, color="#9e9e9e", alpha=0.6, label=label)
 
             par_p = [r["params_after"] / 1e6 for r in pareto_points]
