@@ -45,6 +45,7 @@ class DatasetManager:
         screening_samples: int = 64,
         acceptance_samples: int = 512,
         tokenizer: Optional[PreTrainedTokenizer] = None,
+        split: Optional[str] = None,
     ) -> Dict[str, List[DatasetSample]]:
         """
         Loads the dataset and deterministically partitions into disjoint sets.
@@ -60,14 +61,22 @@ class DatasetManager:
             )
 
         # Standard Hugging Face datasets (e.g. openai/gsm8k)
-        ds = load_dataset(self.dataset_name, self.dataset_config)
-        train_data = list(ds["train"])
-        test_data = list(ds["test"])
+        if split is not None:
+            # External calibration only needs its source split. In particular, a
+            # training-only dataset need not provide a test set for LM-Eval.
+            if split.strip().lower() == "test":
+                raise ValueError("Held-out test rows cannot be used for calibration.")
+            train_data = list(load_dataset(self.dataset_name, self.dataset_config, split=split))
+            test_data = []
+        else:
+            ds = load_dataset(self.dataset_name, self.dataset_config)
+            train_data = list(ds["train"])
+            test_data = list(ds["test"])
 
         total_requested = calibration_samples + screening_samples + acceptance_samples
         if len(train_data) < total_requested:
             raise ValueError(
-                f"Dataset '{self.dataset_name}' train split contains {len(train_data)} items, "
+                f"Dataset '{self.dataset_name}' {split or 'train'} split contains {len(train_data)} items, "
                 f"which is insufficient for requested partitions (calibration={calibration_samples}, "
                 f"screening={screening_samples}, acceptance={acceptance_samples}, total={total_requested})."
             )

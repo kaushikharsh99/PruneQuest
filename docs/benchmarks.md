@@ -22,6 +22,39 @@ prunequest benchmarks info gsm8k
 
 LM Evaluation Harness support is optional (`pip install -e '.[eval]'`). Consult command help for options and installed-task behavior.
 
+## Separate LM Evaluation Harness calibration and evaluation
+
+FLAP and JIPO can calibrate and screen on local examples while scoring candidates
+on a harness task. For example, these settings use 128 calibration rows and 64
+screening rows from a JSONL file with `question` and `answer` fields. The 100
+acceptance examples come from ARC-Easy's validation split.
+
+```yaml
+calibration:
+  dataset_name: ./calibration.jsonl
+  num_samples: 128
+  screening_samples: 64
+  acceptance_samples: 100
+evaluation:
+  benchmark: lm_eval:arc_easy
+  primary_metric: acc_norm
+```
+
+For a Hugging Face calibration dataset, set `calibration.dataset_name`,
+`dataset_config` and `split` (default `train`). Choose a source independent of
+the benchmark. The adapter checks identifiers but cannot detect copied rows
+in a local file. A harness task cannot itself supply calibration prompts.
+
+- `primary_metric` is optional. A base name such as `acc_norm` matches
+  `acc_norm,none`. Use the full `metric,filter` name if several filters match.
+  Missing or ambiguous explicit selections raise an error.
+- Pruning requires a dedicated validation split and a higher-is-better metric.
+  A test-only task cannot be used for dev acceptance. Use the adapter's `test`
+  split for a separate held-out evaluation.
+- Counts use the harness's effective sample count or its logged rows for the
+  selected filter. Token counts use reported counts when present, otherwise
+  the tokenizer re-encodes generated text. Likelihood scores are not text.
+
 ## Custom BenchmarkSpec
 
 The compiler and schema are in `src/prunequest/benchmarks/spec.py`. Use a checked-in example as the starting point, then validate and preview the spec before evaluation:

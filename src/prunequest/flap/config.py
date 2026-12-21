@@ -67,6 +67,7 @@ class EvaluationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     benchmark: str = Field(default="gsm8k", min_length=1)
+    primary_metric: Optional[str] = Field(default=None, min_length=1, description="LM-Eval metric or metric,filter")
     policy: str = Field(default="measured", description="Evaluation policy: 'measured' or 'conservative'")
     batch_size: Optional[int] = Field(default=None, gt=0, description="Explicit evaluation batch size")
     max_batch_size: int = Field(default=64, gt=0, description="Upper bound for auto-detected batch size")

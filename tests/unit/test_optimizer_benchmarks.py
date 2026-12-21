@@ -70,6 +70,7 @@ def test_optimizer_uses_configured_benchmark_for_dev_acceptance(tmp_path, strate
 
     get_benchmark.assert_called_once_with(
         "color-names",
+        primary_metric=None,
         seed=config.calibration.seed,
         max_new_tokens=24,
         batch_size=2,

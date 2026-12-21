@@ -28,6 +28,7 @@ from prunequest.export.validation import CheckpointValidator
 from prunequest.pruning.importance import compute_block_influence
 from prunequest.benchmarks.base import EvaluationResult
 from prunequest.benchmarks.registry import BenchmarkRegistry
+from prunequest.benchmarks.lm_eval import LMEvalBenchmarkAdapter
 from prunequest.exceptions import BenchmarkError
 from rich.console import Console
 from rich.panel import Panel
@@ -94,6 +95,7 @@ class JointIncrementalOptimizer:
 
         self.benchmark = BenchmarkRegistry.get_benchmark(
             config.evaluation.benchmark,
+            primary_metric=config.evaluation.primary_metric,
             seed=config.calibration.seed,
             max_new_tokens=config.evaluation.max_new_tokens,
             batch_size=config.evaluation.batch_size or 1,
@@ -104,6 +106,9 @@ class JointIncrementalOptimizer:
                 f"JIPO requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
                 f"the lower-is-better metric '{self.benchmark.metric_name}'."
             )
+        self._external_calibration = isinstance(self.benchmark, LMEvalBenchmarkAdapter)
+        if self._external_calibration:
+            self.benchmark.validate_calibration(config.calibration.dataset_name, config.calibration.split)
         self.tracker = JointExperimentTracker(
             self.run_dir,
             benchmark_name=self.benchmark_name,
@@ -178,7 +183,9 @@ class JointIncrementalOptimizer:
         splits = dm.load_and_partition(
             calibration_samples=self.config.calibration.num_samples,
             screening_samples=self.config.calibration.screening_samples,
-            acceptance_samples=self.config.calibration.acceptance_samples,
+            # Harness acceptance uses the task's validation data, not local rows.
+            acceptance_samples=0 if self._external_calibration else self.config.calibration.acceptance_samples,
+            split=self.config.calibration.split if self._external_calibration else None,
             tokenizer=self.tokenizer,
         )
         self.calibration_samples = splits["calibration"]

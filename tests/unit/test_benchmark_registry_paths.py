@@ -12,7 +12,7 @@ def test_prefix_explicitly_selects_harness_even_for_native_task(prefix):
         with patch("prunequest.benchmarks.registry.LMEvalBenchmarkAdapter") as adapter:
             benchmark = BenchmarkRegistry.get_benchmark(f"{prefix}gsm8k", seed=13, num_fewshot=2, batch_size=3)
     assert benchmark is adapter.return_value
-    adapter.assert_called_once_with(task_name="gsm8k", seed=13, num_fewshot=2, batch_size=3)
+    adapter.assert_called_once_with(task_name="gsm8k", primary_metric=None, seed=13, num_fewshot=2, batch_size=3)
 
 
 @pytest.mark.parametrize("kind", ["non-yaml file", "directory", "yaml directory"])

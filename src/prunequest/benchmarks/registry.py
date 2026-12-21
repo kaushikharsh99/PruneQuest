@@ -33,6 +33,7 @@ class BenchmarkRegistry:
         max_new_tokens: int = 512,
         num_fewshot: int = 0,
         batch_size: int = 1,
+        primary_metric: str | None = None,
     ) -> BaseBenchmark:
         clean_name = name.strip()
         lower_name = clean_name.lower()
@@ -43,6 +44,8 @@ class BenchmarkRegistry:
             raise BenchmarkError(f"Missing LM-Eval task name in '{name}'.")
 
         if not explicit_harness:
+            if primary_metric is not None and (lower_name in cls._native_registry or os.path.isfile(clean_name)):
+                raise BenchmarkError("primary_metric is only supported for LM-Eval benchmarks.")
             # 1. Custom YAML specifications and local-path errors.
             yaml_suffix = lower_name.endswith((".yaml", ".yml"))
             if yaml_suffix and os.path.isfile(clean_name):
@@ -61,6 +64,7 @@ class BenchmarkRegistry:
             try:
                 adapter = LMEvalBenchmarkAdapter(
                     task_name=task_name,
+                    primary_metric=primary_metric,
                     num_fewshot=num_fewshot,
                     batch_size=batch_size,
                     seed=seed,
