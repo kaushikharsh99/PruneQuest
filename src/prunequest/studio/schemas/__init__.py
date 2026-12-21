@@ -2,7 +2,7 @@
 Pydantic schemas for PruneQuest Studio API.
 """
 
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -45,6 +45,8 @@ class BenchmarkInfo(BaseModel):
     description: str
     category: str
     recommended: bool = False
+    available: bool = True
+    requires_extra: Optional[Literal["eval"]] = None
 
 
 class DatasetInspectRequest(BaseModel):
@@ -52,6 +54,11 @@ class DatasetInspectRequest(BaseModel):
     input_column: Optional[str] = None
     target_column: Optional[str] = None
     split: Optional[str] = None
+
+
+class BenchmarkConstraintItem(BaseModel):
+    benchmark: str
+    retention: float = Field(default=0.99, gt=0.0, le=1.0)
 
 
 class OptimizationPreflightRequest(BaseModel):
@@ -69,6 +76,9 @@ class OptimizationPreflightRequest(BaseModel):
     batch_size: Optional[int] = Field(default=None, gt=0)
     max_iterations: Optional[int] = Field(default=None, gt=0)
     calibration_dataset: Optional[str] = None
+    split: Optional[str] = None
+    model_revision: Optional[str] = None
+    benchmark_constraints: Optional[List[BenchmarkConstraintItem]] = None
 
 
 class OptimizationPreflightResponse(BaseModel):
@@ -106,6 +116,9 @@ class StartOptimizationRequest(BaseModel):
     batch_size: Optional[int] = Field(default=None, gt=0)
     max_iterations: Optional[int] = Field(default=None, gt=0)
     calibration_dataset: Optional[str] = None
+    split: Optional[str] = None
+    model_revision: Optional[str] = None
+    benchmark_constraints: Optional[List[BenchmarkConstraintItem]] = None
 
 
 class StartOptimizationResponse(BaseModel):

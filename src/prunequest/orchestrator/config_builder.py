@@ -87,6 +87,7 @@ class AutoConfigBuilder:
         target_column: Optional[str] = None,
         metric: Optional[str] = None,
         calibration_dataset: Optional[str] = None,
+        resolved_strategy: Optional[PruningStrategy] = None,
     ) -> tuple[Any, PruningStrategy, PresetConfig, str, str]:
         """
         Builds and returns the concrete configuration object along with metadata.
@@ -137,7 +138,8 @@ class AutoConfigBuilder:
         # Resolve strategy
         if isinstance(strategy, str):
             strategy = PruningStrategy(strategy.lower())
-        resolved_strategy, reason, inspection = StrategyResolver.resolve(model_id, strategy)
+        if resolved_strategy is None:
+            resolved_strategy, _, _ = StrategyResolver.resolve(model_id, strategy)
         search_limit, evaluation_batch_size = cls.search_limits(resolved_strategy, preset_cfg, max_iterations, batch_size)
 
         # Build strategy-specific configuration
@@ -168,7 +170,7 @@ class AutoConfigBuilder:
                     ),
                     evaluation=EvaluationConfig(
                         benchmark=effective_benchmark,
-                        batch_size=evaluation_batch_size,
+                        batch_size=batch_size,
                     ),
                     output_dir=resolved_output,
                     reports_dir=os.path.join(resolved_output, "reports"),
@@ -204,10 +206,11 @@ class AutoConfigBuilder:
                         max_candidate_evaluations=search_limit,
                         initial_step_ratio=preset_cfg.initial_flap_ratio,
                         minimum_step_ratio=preset_cfg.minimum_flap_ratio,
+                        time_budget_sec=preset_cfg.time_budget_sec,
                     ),
                     evaluation=EvaluationConfig(
                         benchmark=effective_benchmark,
-                        batch_size=evaluation_batch_size,
+                        batch_size=batch_size,
                         screening_loss_factor=preset_cfg.screening_loss_factor,
                     ),
                     output_dir=resolved_output,

@@ -467,6 +467,13 @@ def optimize_cmd(
     target_column: Optional[str] = typer.Option(None, "--target-column", help="Explicit target/gold answer column name"),
     metric: Optional[str] = typer.Option(None, "--metric", help="Explicit evaluation metric (exact_match, normalized_match, numeric_exact_match, math_verify, multiple_choice)"),
     calibration_dataset: Optional[str] = typer.Option(None, "--calibration-dataset", help="Optional separate calibration dataset path or ID"),
+    recover: bool = typer.Option(False, "--recover", help="Run post-pruning LoRA/distillation recovery fine-tuning"),
+    recover_method: str = typer.Option("lora", "--recover-method", help="Recovery method: lora | distillation"),
+    recover_steps: int = typer.Option(20, "--recover-steps", help="Maximum recovery fine-tuning steps"),
+    holdout_dataset: Optional[str] = typer.Option(None, "--holdout-dataset", help="Separate holdout benchmark/dataset for final-only evaluation"),
+    holdout_split: str = typer.Option("test", "--holdout-split", help="Split name to evaluate on the holdout dataset"),
+    perf_benchmark: bool = typer.Option(False, "--perf-benchmark", help="Benchmark prefill/decode inference speed before and after pruning"),
+    cache_baseline: bool = typer.Option(False, "--cache-baseline", help="Enable baseline evaluation cache across runs"),
     retain: float = typer.Option(0.99, "--retain", "-r", help="Target minimum accuracy retention (e.g. 0.99 for 99%)"),
     preset: str = typer.Option("balanced", "--preset", "-p", help="Optimization budget preset: quick | balanced | thorough"),
     strategy: str = typer.Option("auto", "--strategy", "-s", help="Pruning strategy: auto | joint | flap | block"),
@@ -518,6 +525,13 @@ def optimize_cmd(
             target_column=target_column,
             metric=metric,
             calibration_dataset=calibration_dataset,
+            recover=recover,
+            recover_method=recover_method,
+            recover_steps=recover_steps,
+            holdout_dataset=holdout_dataset,
+            holdout_split=holdout_split,
+            perf_benchmark=perf_benchmark,
+            cache_baseline=cache_baseline,
         )
         if res.status == "failed":
             raise typer.Exit(1)
@@ -869,15 +883,22 @@ def resume(
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
                 manifest_data = json.load(f)
-            model_id = manifest_data.get("model_id")
-            strategy = manifest_data.get("results", {}).get("strategy", "auto")
+            run_id = manifest_data.get("run_id") or os.path.basename(os.path.abspath(run_dir))
+            model_id = manifest_data.get("model_id") or "Qwen/Qwen2.5-Math-1.5B-Instruct"
+            strategy = manifest_data.get("strategy") or manifest_data.get("results", {}).get("strategy", "auto")
+            benchmark = manifest_data.get("benchmark") or manifest_data.get("results", {}).get("benchmark", "gsm8k")
             resolved_cfg = manifest_data.get("resolved_config_path")
+            if not (resolved_cfg and os.path.exists(resolved_cfg)):
+                fallback_cfg = os.path.join(run_dir, "resolved_config.yaml")
+                resolved_cfg = fallback_cfg if os.path.exists(fallback_cfg) else None
             res = UnifiedOptimizer.optimize(
                 model=model_id,
+                benchmark=benchmark,
                 strategy=strategy,
-                config=resolved_cfg if (resolved_cfg and os.path.exists(resolved_cfg)) else None,
+                config=resolved_cfg,
                 output=run_dir,
                 resume=True,
+                resume_run_id=run_id,
                 console=console,
             )
             console.print("[bold green]✔ Resumed run finished successfully![/bold green]")
@@ -967,8 +988,19 @@ def export(
     output: str = typer.Option(..., "--output", "-o", help="Target output directory"),
     validate: bool = typer.Option(True, "--validate/--no-validate", help="Perform standalone reload check"),
     device: str = typer.Option("cuda:0", "--device", "-d", help="Device for validation"),
+    quantize: Optional[str] = typer.Option(None, "--quantize", "-Q", help="Optional quantization format: bnb-4bit | bnb-8bit | gptq | awq | gguf"),
+    gguf_type: str = typer.Option("q8_0", "--gguf-type", help="GGUF output type when --quantize gguf"),
 ):
     """Export and independently validate a pruned model checkpoint."""
+    if quantize:
+        from prunequest.export.quantize import QuantizationConfig, QuantizedExporter
+
+        console.print(f"[bold cyan]Quantizing & Exporting Checkpoint ({quantize}):[/bold cyan] {checkpoint} -> {output}")
+        q_cfg = QuantizationConfig(method=quantize, gguf_outtype=gguf_type, verify_smoke=validate)
+        q_res = QuantizedExporter.export_quantized(checkpoint, output, q_cfg, device=device)
+        console.print(f"[bold green]✔ Quantized export complete:[/bold green] {q_res.output_path} (smoke={q_res.smoke_passed})")
+        return
+
     console.print(f"[bold cyan]Exporting Checkpoint:[/bold cyan] {checkpoint} -> {output}")
     adapter = ModelRegistry.get_adapter(model_id_or_path=checkpoint, device=device)
     adapter.load()
@@ -984,6 +1016,44 @@ def export(
         else:
             console.print(f"[bold red]✘ Subprocess reload validation FAILED: {msg}[/bold red]")
             raise typer.Exit(1)
+
+
+@app.command(name="frontier")
+def frontier_cmd(
+    run_dir: str = typer.Argument(..., help="Path to optimization run directory"),
+    export_id: Optional[str] = typer.Option(None, "--export", help="Frontier iteration_id to export"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Target directory when exporting a frontier checkpoint"),
+    validate: bool = typer.Option(True, "--validate/--no-validate", help="Validate chosen checkpoint before export"),
+):
+    """Inspect or export a chosen checkpoint from a run's Pareto frontier (#81)."""
+    from prunequest.export.frontier import FrontierManager
+
+    points = FrontierManager.list_frontier(run_dir)
+    if export_id:
+        target_dir = output or os.path.join(run_dir, "exports", export_id)
+        res = FrontierManager.export_frontier_checkpoint(run_dir, export_id, target_dir, validate=validate)
+        console.print(f"[bold green]✔ Exported frontier checkpoint '{export_id}' to:[/bold green] {res['output_dir']}")
+        return
+
+    if not points:
+        console.print(f"[yellow]No Pareto frontier checkpoints found in '{run_dir}'.[/yellow]")
+        return
+
+    table = Table(title=f"Pareto Frontier — {run_dir}")
+    table.add_column("Iteration ID", style="cyan")
+    table.add_column("Params", justify="right")
+    table.add_column("Accuracy", justify="right")
+    table.add_column("Retention %", justify="right")
+    table.add_column("Available", justify="center")
+    for pt in points:
+        table.add_row(
+            str(pt["iteration_id"]),
+            f"{int(pt['params']):,}",
+            f"{float(pt['accuracy']):.4f}",
+            f"{float(pt['accuracy_retention_pct']):.2f}%",
+            "YES" if pt["artifact_available"] else "MISSING",
+        )
+    console.print(table)
 
 
 @app.command(name="full-sweep")

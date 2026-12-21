@@ -3,13 +3,14 @@ Joint Incremental Pruning Optimizer (JIPO) — Full Sweep Engine.
 Implements multi-fidelity joint width & depth pruning with adaptive fallback and Pareto tracking.
 """
 
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable
 import os
 import math
 import time
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer, AutoModelForCausalLM
 
+from prunequest.events import EventBus, EventCategory, EventPhase, check_cancelled, emit_event
 from prunequest.sweep.config import JointSweepConfig
 from prunequest.sweep.state import JointStateManager
 from prunequest.sweep.tracker import JointExperimentTracker
@@ -21,11 +22,15 @@ from prunequest.flap.calibration.collector import FLAPActivationCollector
 from prunequest.flap.metrics import FLAPMetricCalculator
 from prunequest.flap.standardization import ScoreStandardizer
 from prunequest.flap.allocation import PruningAllocator, AllocationPlan
+from prunequest.flap.pruning.attention_slicer import AttentionHeadScorer, HeadAllocationPlan
 from prunequest.flap.evaluation.screening import ProxyScreeningEvaluator
-from prunequest.flap.evaluation.gsm8k import GSM8KEvaluator
-from prunequest.flap.export.exporter import CheckpointExporter
-from prunequest.flap.export.validator import CheckpointValidator
+from prunequest.export.checkpoint import CheckpointExporter
+from prunequest.export.validation import CheckpointValidator
 from prunequest.pruning.importance import compute_block_influence
+from prunequest.benchmarks.base import EvaluationResult
+from prunequest.benchmarks.registry import BenchmarkRegistry
+from prunequest.benchmarks.lm_eval import LMEvalBenchmarkAdapter
+from prunequest.exceptions import BenchmarkError
 from rich.console import Console
 from rich.panel import Panel
 
@@ -45,10 +50,12 @@ class JointCandidate:
         flap_ratio: float = 0.0,
         cumulative_params_removed: int = 0,
         cumulative_flap_ratio: float = 0.0,
+        head_plan: Optional[HeadAllocationPlan] = None,
     ):
         self.candidate_type = candidate_type
         self.block_idx = block_idx
         self.plan = plan
+        self.head_plan = head_plan
         self.estimated_params_removed = estimated_params_removed
         self.predicted_loss = predicted_loss
         self.flap_ratio = flap_ratio
@@ -75,12 +82,39 @@ class JointIncrementalOptimizer:
     - Level 3: Targeted benchmark validation with fallback and Pareto frontier tracking
     """
 
-    def __init__(self, config: JointSweepConfig):
+    def __init__(
+        self,
+        config: JointSweepConfig,
+        event_bus: Optional[EventBus] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ):
         self.config = config
+        self.event_bus = event_bus
+        self.cancel_check = cancel_check
         self.run_dir = config.output_dir
         os.makedirs(self.run_dir, exist_ok=True)
 
-        self.tracker = JointExperimentTracker(self.run_dir)
+        self.benchmark = BenchmarkRegistry.get_benchmark(
+            config.evaluation.benchmark,
+            primary_metric=config.evaluation.primary_metric,
+            seed=config.calibration.seed,
+            max_new_tokens=config.evaluation.max_new_tokens,
+            batch_size=config.evaluation.batch_size or 1,
+        )
+        self.benchmark_name = self.benchmark.name
+        if self.benchmark.metric_direction != "higher":
+            raise BenchmarkError(
+                f"JIPO requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
+                f"the lower-is-better metric '{self.benchmark.metric_name}'."
+            )
+        self._external_calibration = isinstance(self.benchmark, LMEvalBenchmarkAdapter)
+        if self._external_calibration:
+            self.benchmark.validate_calibration(config.calibration.dataset_name, config.calibration.split)
+        self.tracker = JointExperimentTracker(
+            self.run_dir,
+            benchmark_name=self.benchmark_name,
+            metric_name=self.benchmark.metric_name,
+        )
         self.checkpoints_dir = os.path.join(self.run_dir, "checkpoints")
 
         self.adapter: Optional[BaseModelAdapter] = None
@@ -110,6 +144,29 @@ class JointIncrementalOptimizer:
         self.failed_block_indices: set = set()
         self.active_channels: Dict[int, List[int]] = {}
 
+    def _evaluate_benchmark(self) -> EvaluationResult:
+        # Keep the benchmark partitions identical to the calibration partitions
+        # (same seed, same sizes) so acceptance cannot score calibration/screening rows.
+        self.benchmark.configure_partitions(
+            calibration_samples=self.config.calibration.num_samples,
+            screening_samples=self.config.calibration.screening_samples,
+            acceptance_samples=self.config.calibration.acceptance_samples,
+        )
+        result = self.benchmark.evaluate(
+            model=self.model,
+            tokenizer=self.tokenizer,
+            split_name="dev",
+            max_samples=self.config.calibration.acceptance_samples,
+            device=self.config.model.device,
+        )
+        self.tracker.set_benchmark(self.benchmark.name, self.benchmark.metric_name)
+        if self.benchmark.metric_direction != "higher":
+            raise BenchmarkError(
+                f"JIPO requires a higher-is-better benchmark; '{self.benchmark.name}' uses "
+                f"the lower-is-better metric '{self.benchmark.metric_name}'."
+            )
+        return result
+
     def initialize(self):
         """Loads model, tokenizer, and dataset partitions."""
         self.adapter = ModelRegistry.get_adapter(
@@ -127,7 +184,9 @@ class JointIncrementalOptimizer:
         splits = dm.load_and_partition(
             calibration_samples=self.config.calibration.num_samples,
             screening_samples=self.config.calibration.screening_samples,
-            acceptance_samples=self.config.calibration.acceptance_samples,
+            # Harness acceptance uses the task's validation data, not local rows.
+            acceptance_samples=0 if self._external_calibration else self.config.calibration.acceptance_samples,
+            split=self.config.calibration.split if self._external_calibration else None,
             tokenizer=self.tokenizer,
         )
         self.calibration_samples = splits["calibration"]
@@ -143,7 +202,7 @@ class JointIncrementalOptimizer:
         self.baseline_params = sum(p.numel() for p in self.model.parameters())
 
     def run_baseline(self) -> Dict[str, Any]:
-        """Establishes unpruned baseline for loss and GSM8K reasoning accuracy."""
+        """Establishes the unpruned baseline for loss and the configured benchmark."""
         existing = self.tracker.get_baseline()
         if existing and (existing.get("screening_loss") is None or not math.isfinite(existing["screening_loss"])):
             raise ValueError("Stored baseline screening loss must be finite")
@@ -164,14 +223,8 @@ class JointIncrementalOptimizer:
             raise ValueError("Baseline screening loss must be finite")
         self.baseline_loss = screen_res.loss
 
-        # Accuracy baseline
-        eval_res = GSM8KEvaluator.evaluate(
-            self.model, self.tokenizer, self.acceptance_samples, device=dev,
-            batch_size=self.config.evaluation.batch_size,
-            max_batch_size=self.config.evaluation.max_batch_size,
-            max_new_tokens=self.config.evaluation.max_new_tokens,
-            temperature=self.config.evaluation.temperature,
-        )
+        # Configured benchmark baseline
+        eval_res = self._evaluate_benchmark()
         self.baseline_accuracy = eval_res.accuracy
         self.tracker.record_full_evaluation()
 
@@ -226,9 +279,54 @@ class JointIncrementalOptimizer:
             self.model, self.tokenizer, self.calibration_samples,
             max_length=self.config.calibration.max_length, batch_size=1,
         )
-        self.cached_flap_scores = FLAPMetricCalculator.compute_all_scores(
+        raw_flap_scores = FLAPMetricCalculator.compute_all_scores(
             self.cached_flap_stats, metric=self.config.flap.metric,
         )
+        # #84: Translate scores from current sliced tensor positions into original channel IDs
+        aligned_scores: Dict[int, torch.Tensor] = {}
+        for l_idx, score_vec in raw_flap_scores.items():
+            if self.active_channels and l_idx in self.active_channels:
+                curr_active = self.active_channels[l_idx]
+                orig_size = max(curr_active) + 1 if curr_active else score_vec.shape[0]
+                if len(curr_active) == score_vec.shape[0] and orig_size > score_vec.shape[0]:
+                    full_vec = torch.full((orig_size,), float("-inf"), dtype=score_vec.dtype, device=score_vec.device)
+                    idx_t = torch.tensor(curr_active, dtype=torch.long, device=score_vec.device)
+                    full_vec[idx_t] = score_vec
+                    aligned_scores[l_idx] = full_vec
+                    continue
+            aligned_scores[l_idx] = score_vec
+        self.cached_flap_scores = aligned_scores
+
+    def _save_joint_state(self, ckpt_path: Optional[str]) -> None:
+        """Persist exact surviving layer/channel mappings alongside accepted checkpoint (#77)."""
+        if not ckpt_path or not os.path.isdir(ckpt_path):
+            return
+        import json
+        state_payload = {
+            "schema_version": 1,
+            "total_blocks_removed": self.total_blocks_removed,
+            "total_flap_ratio_applied": self.total_flap_ratio_applied,
+            "current_flap_ratio": self.current_flap_ratio,
+            "active_channels": {str(k): list(v) for k, v in self.active_channels.items()},
+        }
+        with open(os.path.join(ckpt_path, "joint_state.json"), "w", encoding="utf-8") as f:
+            json.dump(state_payload, f, indent=2)
+
+    def _load_joint_state(self, ckpt_path: str) -> bool:
+        """Restore exact layer/channel mappings from joint_state.json if available (#77)."""
+        import json
+        state_path = os.path.join(ckpt_path, "joint_state.json")
+        if not os.path.isfile(state_path):
+            return False
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        self.total_blocks_removed = int(state.get("total_blocks_removed", self.total_blocks_removed))
+        self.total_flap_ratio_applied = float(state.get("total_flap_ratio_applied", self.total_flap_ratio_applied))
+        if "current_flap_ratio" in state:
+            self.current_flap_ratio = float(state["current_flap_ratio"])
+        raw_channels = state.get("active_channels") or {}
+        self.active_channels = {int(k): list(v) for k, v in raw_channels.items()}
+        return True
         self.profiles_valid = True
 
     def _propose_candidates(self) -> Dict[str, JointCandidate]:
@@ -345,6 +443,32 @@ class JointIncrementalOptimizer:
                 cumulative_flap_ratio=current_flap_applied + actual_flap_step,
             )
 
+        # 4. Attention head / GQA KV-group candidate (opt-in)
+        if getattr(self.config.pruning, "enable_attention_pruning", False):
+            attn_scores = AttentionHeadScorer.score_kv_groups(self.model)
+            if attn_scores:
+                head_plan = AttentionHeadScorer.allocate_uniform(
+                    attn_scores,
+                    self.model,
+                    prune_ratio=self.config.pruning.attention_prune_step_ratio,
+                )
+                est_attn_removed = sum(
+                    len(v) * getattr(self.model.config, "hidden_size", 0) * 2
+                    for v in head_plan.prune_kv_groups.values()
+                )
+                if any(head_plan.prune_kv_groups.values()):
+                    candidates["attention_only"] = JointCandidate(
+                        candidate_type="attention_only",
+                        block_idx=None,
+                        plan=None,
+                        head_plan=head_plan,
+                        estimated_params_removed=max(1, est_attn_removed),
+                        predicted_loss=0.02,
+                        flap_ratio=0.0,
+                        cumulative_params_removed=current_params_removed + max(1, est_attn_removed),
+                        cumulative_flap_ratio=current_flap_applied,
+                    )
+
         return candidates
 
     def optimize(self, max_iterations: Optional[int] = None, resume: bool = True) -> Dict[str, Any]:
@@ -416,43 +540,49 @@ class JointIncrementalOptimizer:
                 if not ok:
                     raise ValueError(f"Cannot resume sweep: checkpoint '{ckpt_path}' failed integrity validation: {msg}")
 
-                # Determine resumed FLAP ratio and remaining layers
+                # Restore exact layer/channel mappings if saved (#77), else fall back to config estimation
                 import json
-                config_json_path = os.path.join(ckpt_path, "config.json")
-                if os.path.exists(config_json_path):
-                    with open(config_json_path, "r", encoding="utf-8") as f:
-                        ckpt_cfg = json.load(f)
-                else:
-                    ckpt_cfg = {}
-
-                orig_inter = getattr(self.model.config, "intermediate_size", getattr(self.model.config, "hidden_size", 0))
-                curr_inter = ckpt_cfg.get("intermediate_size", orig_inter)
-                resumed_flap_ratio = round(max(0.0, 1.0 - (curr_inter / orig_inter)), 4) if orig_inter > 0 else 0.0
-
-                orig_layers = getattr(self.model.config, "num_hidden_layers", getattr(self.model.config, "n_layer", 0))
-                curr_layers = ckpt_cfg.get("num_hidden_layers", orig_layers)
-                self.total_blocks_removed = max(0, orig_layers - curr_layers)
-                self.total_flap_ratio_applied = resumed_flap_ratio
-
-                # Reconstruct active channels up to resumed FLAP ratio
-                if resumed_flap_ratio > 0 and self.cached_flap_scores:
-                    std_scores = ScoreStandardizer.standardize_all(
-                        self.cached_flap_scores, method=self.config.flap.standardization,
-                    )
-                    if self.config.flap.allocation == "global_adaptive":
-                        plan = PruningAllocator.allocate_global_adaptive(std_scores, resumed_flap_ratio)
+                if not self._load_joint_state(ckpt_path):
+                    config_json_path = os.path.join(ckpt_path, "config.json")
+                    if os.path.exists(config_json_path):
+                        with open(config_json_path, "r", encoding="utf-8") as f:
+                            ckpt_cfg = json.load(f)
                     else:
-                        plan = PruningAllocator.allocate_uniform(std_scores, resumed_flap_ratio)
-                    self.active_channels = {l_idx: list(plan.keep_indices[l_idx]) for l_idx in plan.keep_indices}
+                        ckpt_cfg = {}
 
-                # Check previous block pruning failures from history
-                failed_blocks = [
-                    r for r in self.tracker.records
-                    if r.get("status") != "accepted" and r.get("action_type") in ("block", "joint")
-                ]
-                if failed_blocks:
-                    self.block_pruning_exhausted = True
-                    self.consecutive_block_failures = len(failed_blocks)
+                    orig_inter = getattr(self.model.config, "intermediate_size", getattr(self.model.config, "hidden_size", 0))
+                    curr_inter = ckpt_cfg.get("intermediate_size", orig_inter)
+                    resumed_flap_ratio = round(max(0.0, 1.0 - (curr_inter / orig_inter)), 4) if orig_inter > 0 else 0.0
+
+                    orig_layers = getattr(self.model.config, "num_hidden_layers", getattr(self.model.config, "n_layer", 0))
+                    curr_layers = ckpt_cfg.get("num_hidden_layers", orig_layers)
+                    self.total_blocks_removed = max(0, orig_layers - curr_layers)
+                    self.total_flap_ratio_applied = resumed_flap_ratio
+
+                    # Reconstruct active channels up to resumed FLAP ratio
+                    if resumed_flap_ratio > 0 and self.cached_flap_scores:
+                        std_scores = ScoreStandardizer.standardize_all(
+                            self.cached_flap_scores, method=self.config.flap.standardization,
+                        )
+                        if self.config.flap.allocation == "global_adaptive":
+                            plan = PruningAllocator.allocate_global_adaptive(std_scores, resumed_flap_ratio)
+                        else:
+                            plan = PruningAllocator.allocate_uniform(std_scores, resumed_flap_ratio)
+                        self.active_channels = {l_idx: list(plan.keep_indices[l_idx]) for l_idx in plan.keep_indices}
+
+                # #74: Reconstruct trailing block-pruning state chronologically (resets after accepted block/joint moves)
+                consec_failures = 0
+                exhausted = False
+                for r in self.tracker.records:
+                    if r.get("action_type") in ("block", "block_only", "joint"):
+                        if r.get("status") == "accepted":
+                            consec_failures = 0
+                            exhausted = False
+                        else:
+                            consec_failures += 1
+                            exhausted = True
+                self.consecutive_block_failures = consec_failures
+                self.block_pruning_exhausted = exhausted
 
                 # Load checkpoint weights onto device
                 del self.model
@@ -476,6 +606,7 @@ class JointIncrementalOptimizer:
                 )
 
         while iteration < iters_limit:
+            check_cancelled(self.cancel_check)
             iteration += 1
 
             if self.config.pruning.time_budget_sec and (time.time() - start_time) > self.config.pruning.time_budget_sec:
@@ -513,8 +644,33 @@ class JointIncrementalOptimizer:
             joint_passed_screen = False
 
             if joint_cand is not None:
+                check_cancelled(self.cancel_check)
                 b_desc = f"Layer #{joint_cand.block_idx} excision"
                 f_desc = f"+{joint_cand.flap_ratio * 100:.2f}% MLP width slice"
+                joint_desc = f"{b_desc} + {f_desc}"
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_PROPOSED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": iteration,
+                        "max_candidates": iters_limit,
+                        "candidate_id": f"iter_{iteration}_joint",
+                        "operation_description": joint_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_SCREENING_STARTED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": f"iter_{iteration}_joint",
+                        "operation_description": joint_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 step_pct = (joint_cand.estimated_params_removed / self.baseline_params) * 100.0
                 cum_pct = (joint_cand.cumulative_params_removed / self.baseline_params) * 100.0
                 console.print(
@@ -539,9 +695,41 @@ class JointIncrementalOptimizer:
 
                 if screen_res.loss is not None and math.isfinite(screen_res.loss) and screen_res.loss <= loss_thresh:
                     joint_passed_screen = True
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "passed": True,
+                            "loss": screen_res.loss,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
                     console.print(f"   [green]✔ Passed Screening:[/green] Loss {screen_res.loss:.4f} <= threshold {loss_thresh:.4f}")
                 else:
-                    console.print(f"   [red]✘ Rejected by Screening:[/red] Loss {screen_res.loss} is invalid or exceeds threshold {loss_thresh:.4f} (saving expensive GSM8K evaluation)")
+                    joint_reason = (
+                        f"Screening loss {screen_res.loss:.3f} exceeded threshold {loss_thresh:.3f}"
+                        if screen_res.loss is not None and math.isfinite(screen_res.loss)
+                        else "Screening loss is non-finite"
+                    )
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "passed": False,
+                            "loss": screen_res.loss if screen_res.loss is not None and math.isfinite(screen_res.loss) else None,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    if screen_res.loss is not None and math.isfinite(screen_res.loss):
+                        console.print(f"   [red]✘ Rejected by Screening:[/red] Loss {screen_res.loss:.4f} > threshold {loss_thresh:.4f} (saving expensive GSM8K evaluation)")
+                    else:
+                        console.print(f"   [red]✘ Rejected by Screening:[/red] Loss {screen_res.loss} is invalid or exceeds threshold {loss_thresh:.4f} (saving expensive GSM8K evaluation)")
                     self.tracker.record_screening_rejection_savings()
                     self.tracker.log_trial({
                         "trial_id": f"iter_{iteration}_joint_screen_reject",
@@ -556,30 +744,74 @@ class JointIncrementalOptimizer:
                         "accuracy": 0.0,
                         "accuracy_retention_pct": 0.0,
                         "status": "rejected_screen",
-                        "rejection_reason": (f"Screening loss {screen_res.loss:.3f} exceeded threshold {loss_thresh:.3f}"
-                                             if screen_res.loss is not None and math.isfinite(screen_res.loss)
-                                             else "Screening loss is non-finite"),
+                        "rejection_reason": joint_reason,
                     })
                     # Revert joint candidate
                     JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_REJECTED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "reason": joint_reason,
+                            "operation_description": joint_desc,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.ROLLBACK_COMPLETED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "operation_description": joint_desc,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
                     if joint_cand.block_idx is not None:
                         self.failed_block_indices.add(joint_cand.block_idx)
 
             # ================= LEVEL 3: VALIDATION =================
             if joint_passed_screen and joint_cand is not None:
-                console.print(f"   [bold cyan]▶ Level 3: Full GSM8K benchmark validation ({len(self.acceptance_samples)} samples)...[/bold cyan]")
-                # Full GSM8K development validation for Joint candidate
-                eval_res = GSM8KEvaluator.evaluate(
-                    self.model, self.tokenizer, self.acceptance_samples, device=dev,
-                    batch_size=self.config.evaluation.batch_size,
-                    max_batch_size=self.config.evaluation.max_batch_size,
-                    max_new_tokens=self.config.evaluation.max_new_tokens,
-                    temperature=self.config.evaluation.temperature,
+                check_cancelled(self.cancel_check)
+                emit_event(
+                    self.event_bus,
+                    EventCategory.VALIDATION_STARTED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": f"iter_{iteration}_joint",
+                        "operation_description": joint_desc,
+                    },
+                    cancel_check=self.cancel_check,
                 )
+                console.print(f"   [bold cyan]▶ Level 3: {self.benchmark_name} validation...[/bold cyan]")
+                eval_res = self._evaluate_benchmark()
                 self.tracker.record_full_evaluation()
                 retention_pct = (eval_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
+                joint_passed_val = retention_pct >= (self.config.pruning.retention * 100.0)
+                curr_params_val = sum(p.numel() for p in self.model.parameters())
+                total_pct_val = ((self.baseline_params - curr_params_val) / self.baseline_params * 100.0) if self.baseline_params else 0.0
+                emit_event(
+                    self.event_bus,
+                    EventCategory.VALIDATION_COMPLETED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": f"iter_{iteration}_joint",
+                        "accuracy": eval_res.accuracy,
+                        "accuracy_retention_pct": retention_pct,
+                        "compression_pct": total_pct_val,
+                        "passed": joint_passed_val,
+                        "peak_vram_gb": getattr(eval_res, "peak_vram_gb", 0.0),
+                    },
+                    cancel_check=self.cancel_check,
+                )
 
-                if retention_pct >= (self.config.pruning.retention * 100.0):
+                if joint_passed_val:
                     self.tracker.record_joint_evaluation_savings()
                     self.total_blocks_removed += 1
                     self.total_flap_ratio_applied += joint_cand.flap_ratio
@@ -600,11 +832,36 @@ class JointIncrementalOptimizer:
                     )
 
                     ckpt_name = f"joint_iter_{iteration}_layers_{len(JointStateManager.get_layers(self.model))}"
-                    ckpt_path = CheckpointExporter.export(
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CHECKPOINT_EXPORT_STARTED,
+                        EventPhase.CHECKPOINT,
+                        {"candidate_index": iteration, "checkpoint_name": ckpt_name},
+                        cancel_check=self.cancel_check,
+                    )
+                    ckpt_path = CheckpointExporter.export_model(
                         self.model, self.tokenizer, self.run_dir, ckpt_name,
                         metadata={"iteration": iteration, "action": "joint", "retention": retention_pct},
                     )
+                    self._save_joint_state(ckpt_path)
                     console.print(f"   [green]Committed checkpoint:[/green] [cyan]{ckpt_path}[/cyan]")
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_ACCEPTED,
+                        EventPhase.VALIDATION,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "operation_description": joint_desc,
+                            "params_after": curr_params,
+                            "compression_pct": total_pct,
+                            "accuracy": eval_res.accuracy,
+                            "accuracy_retention_pct": retention_pct,
+                            "checkpoint_path": ckpt_path,
+                            "peak_vram_gb": getattr(eval_res, "peak_vram_gb", 0.0),
+                        },
+                        cancel_check=self.cancel_check,
+                    )
 
                     self.tracker.log_trial({
                         "trial_id": f"iter_{iteration}_joint",
@@ -634,6 +891,29 @@ class JointIncrementalOptimizer:
                     console.print("   [cyan]↺ Transactional Rollback:[/cyan] Restored model in-memory (0 layers removed, 0 channels sliced).")
                     # Joint candidate failed accuracy retention -> Rollback to parent snapshot!
                     JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_REJECTED,
+                        EventPhase.VALIDATION,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "reason": f"Retention {retention_pct:.1f}% below target {self.config.pruning.retention*100:.1f}%",
+                            "operation_description": joint_desc,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.ROLLBACK_COMPLETED,
+                        EventPhase.VALIDATION,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": f"iter_{iteration}_joint",
+                            "operation_description": joint_desc,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
                     if joint_cand.block_idx is not None:
                         self.failed_block_indices.add(joint_cand.block_idx)
                         self.consecutive_block_failures += 1
@@ -661,6 +941,8 @@ class JointIncrementalOptimizer:
                 alternatives: List[JointCandidate] = []
                 if "flap_only" in candidates:
                     alternatives.append(candidates["flap_only"])
+                if "attention_only" in candidates:
+                    alternatives.append(candidates["attention_only"])
                 if "block_only" in candidates and not self.block_pruning_exhausted:
                     alternatives.append(candidates["block_only"])
 
@@ -677,11 +959,44 @@ class JointIncrementalOptimizer:
                 alternatives.sort(key=lambda x: x.utility_score, reverse=True)
 
                 for alt_idx, alt in enumerate(alternatives, start=1):
-                    alt_name = "FLAP-Only" if alt.candidate_type == "flap_only" else "Block-Only"
+                    check_cancelled(self.cancel_check)
+                    alt_name = (
+                        "FLAP-Only"
+                        if alt.candidate_type == "flap_only"
+                        else ("Attention-Head" if alt.candidate_type == "attention_only" else "Block-Only")
+                    )
                     alt_desc = (
                         f"+{alt.flap_ratio * 100:.2f}% MLP width slice"
                         if alt.candidate_type == "flap_only"
-                        else f"Layer #{alt.block_idx} excision"
+                        else (
+                            f"GQA KV-group slice ({self.config.pruning.attention_prune_step_ratio * 100:.0f}%)"
+                            if alt.candidate_type == "attention_only"
+                            else f"Layer #{alt.block_idx} excision"
+                        )
+                    )
+                    alt_id = f"iter_{iteration}_{alt.candidate_type}"
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_PROPOSED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "max_candidates": iters_limit,
+                            "candidate_id": alt_id,
+                            "operation_description": alt_desc,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_SCREENING_STARTED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": alt_id,
+                            "operation_description": alt_desc,
+                        },
+                        cancel_check=self.cancel_check,
                     )
                     step_pct = (alt.estimated_params_removed / self.baseline_params) * 100.0
                     cum_pct = (alt.cumulative_params_removed / self.baseline_params) * 100.0
@@ -697,7 +1012,7 @@ class JointIncrementalOptimizer:
                     )
 
                     JointStateManager.apply_joint_candidate(
-                        self.model, alt.block_idx, alt.plan, active_channels=self.active_channels
+                        self.model, alt.block_idx, alt.plan, active_channels=self.active_channels, head_plan=alt.head_plan
                     )
 
                     # Tier 1: Screen alternative
@@ -708,10 +1023,54 @@ class JointIncrementalOptimizer:
                     )
                     loss_thresh = self._get_screening_loss_threshold()
 
-                    if alt_screen.loss is None or not math.isfinite(alt_screen.loss) or alt_screen.loss > loss_thresh:
-                        console.print(f"      [red]✘ Rejected by Screening:[/red] Loss {alt_screen.loss} is invalid or exceeds threshold {loss_thresh:.4f}")
+                    alt_loss_finite = alt_screen.loss is not None and math.isfinite(alt_screen.loss)
+                    if not alt_loss_finite or alt_screen.loss > loss_thresh:
+                        alt_reason = (
+                            f"Screening loss {alt_screen.loss:.3f} exceeded threshold {loss_thresh:.3f}"
+                            if alt_loss_finite
+                            else "Screening loss is non-finite"
+                        )
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                            EventPhase.SCREENING,
+                            {
+                                "candidate_index": iteration,
+                                "candidate_id": alt_id,
+                                "passed": False,
+                                "loss": alt_screen.loss if alt_loss_finite else None,
+                            },
+                            cancel_check=self.cancel_check,
+                        )
+                        if alt_loss_finite:
+                            console.print(f"      [red]✘ Rejected by Screening:[/red] Loss {alt_screen.loss:.4f} > threshold {loss_thresh:.4f}")
+                        else:
+                            console.print(f"      [red]✘ Rejected by Screening:[/red] Loss {alt_screen.loss} is invalid or exceeds threshold {loss_thresh:.4f}")
                         self.tracker.record_screening_rejection_savings()
                         JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.CANDIDATE_REJECTED,
+                            EventPhase.SCREENING,
+                            {
+                                "candidate_index": iteration,
+                                "candidate_id": alt_id,
+                                "reason": alt_reason,
+                                "operation_description": alt_desc,
+                            },
+                            cancel_check=self.cancel_check,
+                        )
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.ROLLBACK_COMPLETED,
+                            EventPhase.SCREENING,
+                            {
+                                "candidate_index": iteration,
+                                "candidate_id": alt_id,
+                                "operation_description": alt_desc,
+                            },
+                            cancel_check=self.cancel_check,
+                        )
                         if alt.candidate_type == "block_only":
                             self.consecutive_block_failures += 1
                             if alt.block_idx is not None:
@@ -720,20 +1079,55 @@ class JointIncrementalOptimizer:
                             console.print("      [bold red]Block Pruning Locked:[/bold red] Layer removal exceeded screening threshold.")
                         continue
 
-                    console.print(f"      [green]✔ Passed Screening:[/green] Loss {alt_screen.loss:.4f} <= threshold {loss_thresh:.4f}")
-                    console.print(f"      [bold cyan]▶ Launching full GSM8K evaluation ({len(self.acceptance_samples)} samples)...[/bold cyan]")
-                    # Tier 3: Benchmark validation for alternative
-                    alt_eval = GSM8KEvaluator.evaluate(
-                        self.model, self.tokenizer, self.acceptance_samples, device=dev,
-                        batch_size=self.config.evaluation.batch_size,
-                        max_batch_size=self.config.evaluation.max_batch_size,
-                        max_new_tokens=self.config.evaluation.max_new_tokens,
-                        temperature=self.config.evaluation.temperature,
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": alt_id,
+                            "passed": True,
+                            "loss": alt_screen.loss,
+                        },
+                        cancel_check=self.cancel_check,
                     )
+                    check_cancelled(self.cancel_check)
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.VALIDATION_STARTED,
+                        EventPhase.VALIDATION,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": alt_id,
+                            "operation_description": alt_desc,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    console.print(f"      [green]✔ Passed Screening:[/green] Loss {alt_screen.loss:.4f} <= threshold {loss_thresh:.4f}")
+                    console.print(f"      [bold cyan]▶ Launching {self.benchmark_name} evaluation...[/bold cyan]")
+                    alt_eval = self._evaluate_benchmark()
                     self.tracker.record_full_evaluation()
                     retention_pct = (alt_eval.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
+                    alt_passed_val = retention_pct >= (self.config.pruning.retention * 100.0)
+                    alt_curr_params = sum(p.numel() for p in self.model.parameters())
+                    alt_total_pct = ((self.baseline_params - alt_curr_params) / self.baseline_params * 100.0) if self.baseline_params else 0.0
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.VALIDATION_COMPLETED,
+                        EventPhase.VALIDATION,
+                        {
+                            "candidate_index": iteration,
+                            "candidate_id": alt_id,
+                            "accuracy": alt_eval.accuracy,
+                            "accuracy_retention_pct": retention_pct,
+                            "compression_pct": alt_total_pct,
+                            "passed": alt_passed_val,
+                            "peak_vram_gb": getattr(alt_eval, "peak_vram_gb", 0.0),
+                        },
+                        cancel_check=self.cancel_check,
+                    )
 
-                    if retention_pct >= (self.config.pruning.retention * 100.0):
+                    if alt_passed_val:
                         curr_params = sum(p.numel() for p in self.model.parameters())
                         if alt.candidate_type == "block_only":
                             self.total_blocks_removed += 1
@@ -753,11 +1147,36 @@ class JointIncrementalOptimizer:
                         )
 
                         ckpt_name = f"{alt.candidate_type}_iter_{iteration}"
-                        ckpt_path = CheckpointExporter.export(
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.CHECKPOINT_EXPORT_STARTED,
+                            EventPhase.CHECKPOINT,
+                            {"candidate_index": iteration, "checkpoint_name": ckpt_name},
+                            cancel_check=self.cancel_check,
+                        )
+                        ckpt_path = CheckpointExporter.export_model(
                             self.model, self.tokenizer, self.run_dir, ckpt_name,
                             metadata={"iteration": iteration, "action": alt.candidate_type, "retention": retention_pct},
                         )
+                        self._save_joint_state(ckpt_path)
                         console.print(f"      [green]Committed checkpoint:[/green] [cyan]{ckpt_path}[/cyan]")
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.CANDIDATE_ACCEPTED,
+                            EventPhase.VALIDATION,
+                            {
+                                "candidate_index": iteration,
+                                "candidate_id": alt_id,
+                                "operation_description": alt_desc,
+                                "params_after": curr_params,
+                                "compression_pct": total_pct,
+                                "accuracy": alt_eval.accuracy,
+                                "accuracy_retention_pct": retention_pct,
+                                "checkpoint_path": ckpt_path,
+                                "peak_vram_gb": getattr(alt_eval, "peak_vram_gb", 0.0),
+                            },
+                            cancel_check=self.cancel_check,
+                        )
 
                         self.tracker.log_trial({
                             "trial_id": f"iter_{iteration}_{alt.candidate_type}",
@@ -788,6 +1207,29 @@ class JointIncrementalOptimizer:
                         console.print("      [cyan]↺ Transactional Rollback:[/cyan] Restored model in-memory.")
                         # Rejection of alternative
                         JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.CANDIDATE_REJECTED,
+                            EventPhase.VALIDATION,
+                            {
+                                "candidate_index": iteration,
+                                "candidate_id": alt_id,
+                                "reason": f"Retention {retention_pct:.1f}% below target {self.config.pruning.retention*100:.1f}%",
+                                "operation_description": alt_desc,
+                            },
+                            cancel_check=self.cancel_check,
+                        )
+                        emit_event(
+                            self.event_bus,
+                            EventCategory.ROLLBACK_COMPLETED,
+                            EventPhase.VALIDATION,
+                            {
+                                "candidate_index": iteration,
+                                "candidate_id": alt_id,
+                                "operation_description": alt_desc,
+                            },
+                            cancel_check=self.cancel_check,
+                        )
                         if alt.candidate_type == "block_only":
                             self.consecutive_block_failures += 1
                             if alt.block_idx is not None:
@@ -818,6 +1260,8 @@ class JointIncrementalOptimizer:
         summary = {
             "status": "completed",
             "stopping_reason": stopping_reason,
+            "benchmark": self.benchmark_name,
+            "benchmark_metric": self.benchmark.metric_name,
             "baseline_accuracy": self.baseline_accuracy,
             "baseline_params": self.baseline_params,
             "best_checkpoint": best_ckpt,

@@ -41,6 +41,7 @@ class BenchmarkSpecBuilder:
         max_new_tokens: int = 512,
         revision: Optional[str] = "main",
         split_mapping: Optional[Dict[str, str]] = None,
+        config_name: Optional[str] = None,
     ) -> BenchmarkSpec:
         """
         Creates a validated BenchmarkSpec instance.
@@ -57,6 +58,7 @@ class BenchmarkSpecBuilder:
         dataset_cfg = DatasetConfig(
             source=source,
             path=path,
+            config_name=config_name,
             revision=revision or "main",
             fields=DatasetFields(input=input_col, target=target_col),
             split_mapping=mapping,

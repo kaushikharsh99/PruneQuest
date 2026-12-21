@@ -61,6 +61,110 @@ def test_run_manager_get_run_details():
         assert details_path.run_id == "test_inspect_run"
 
 
+@pytest.mark.parametrize(
+    "manifest_target, results_target, expected",
+    [
+        pytest.param(0.95, None, 95.0, id="manifest-fallback"),
+        pytest.param(0.95, 97.0, 97.0, id="results-take-priority"),
+        pytest.param(None, None, 99.0, id="default-fallback"),
+    ],
+)
+def test_get_run_preserves_manifest_retention_target(
+    manifest_target, results_target, expected
+) -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        run_dir = create_mock_run(tmpdir, "legacy_run")
+
+        # Handling manifest.json
+        manifest_path = os.path.join(run_dir, "manifest.json")
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest_data = json.load(f)
+
+        if manifest_target is None:
+            manifest_data.pop("retention_target", None)
+        else:
+            manifest_data["retention_target"] = manifest_target
+
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(manifest_data, f, indent=2)
+
+        # Handling results.json
+        results_path = os.path.join(run_dir, "results.json")
+        with open(results_path, "r", encoding="utf-8") as f:
+            results_data = json.load(f)
+
+        if results_target is None:
+            results_data.pop("retention_target_pct", None)
+        else:
+            results_data["retention_target_pct"] = results_target
+
+        with open(results_path, "w", encoding="utf-8") as f:
+            json.dump(results_data, f, indent=2)
+
+        # Check that the recorded target is preserved.
+        details = RunManager.get_run("legacy_run", runs_root=tmpdir)
+        assert details.retention_target_pct == expected
+
+
+@pytest.mark.parametrize("filename, field", [("manifest.json", "checkpoint_directory"), ("results.json", "best_checkpoint")])
+@pytest.mark.parametrize("stored", ["absolute", "best", "runs/example/best"])
+def test_get_run_resolves_checkpoint_paths(tmp_path, filename, field, stored):
+    runs = tmp_path / "runs"
+    checkpoint = runs / "example" / "best"
+    checkpoint.mkdir(parents=True)
+    value = str(checkpoint) if stored == "absolute" else stored
+    (checkpoint.parent / filename).write_text(json.dumps({field: value}), encoding="utf-8")
+
+    assert RunManager.get_run("example", runs_root=str(runs)).best_checkpoint == str(checkpoint)
+
+
+def test_get_run_ignores_checkpoint_in_unrelated_working_directory(tmp_path, monkeypatch):
+    run = tmp_path / "archive" / "runs" / "example"
+    run.mkdir(parents=True)
+    (run / "manifest.json").write_text('{"checkpoint_directory": "runs/example/best"}', encoding="utf-8")
+    (tmp_path / "runs" / "example" / "best").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    assert RunManager.get_run(str(run)).best_checkpoint is None
+
+
+def test_results_only_run_resolves_by_listed_id(tmp_path):
+    run_dir = tmp_path / "archive"
+    run_dir.mkdir()
+    results = {"run_id": "recorded-57", "parameters_pruned_pct": 18.5}
+    (run_dir / "results.json").write_text(json.dumps(results), encoding="utf-8")
+
+    [summary] = RunManager.list_runs(runs_root=str(tmp_path))
+    assert summary.run_id == "recorded-57"
+    details = RunManager.get_run(summary.run_id, runs_root=str(tmp_path))
+    assert details.run_dir == str(run_dir)
+    assert details.run_id == summary.run_id
+    assert details.compression_pct == 18.5
+
+
+def test_manifest_id_takes_precedence_over_stale_results_id(tmp_path):
+    run_dir = tmp_path / "archive"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text('{"run_id": "current"}', encoding="utf-8")
+    (run_dir / "results.json").write_text('{"run_id": "stale"}', encoding="utf-8")
+
+    assert RunManager.resolve_run_dir("current", runs_root=str(tmp_path)) == str(run_dir)
+    with pytest.raises(FileNotFoundError):
+        RunManager.resolve_run_dir("stale", runs_root=str(tmp_path))
+
+
+def test_manifest_match_wins_over_results_only_copy(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    original = tmp_path / "original"
+    archive.mkdir()
+    original.mkdir()
+    (archive / "results.json").write_text('{"run_id": "shared"}', encoding="utf-8")
+    (original / "manifest.json").write_text('{"run_id": "shared"}', encoding="utf-8")
+    monkeypatch.setattr(os, "listdir", lambda path: ["archive", "original"])
+
+    assert RunManager.resolve_run_dir("shared", runs_root=str(tmp_path)) == str(original)
+
+
 def test_run_manager_compare_runs():
     with tempfile.TemporaryDirectory() as tmpdir:
         create_mock_run(tmpdir, "run_gsm_1", benchmark="gsm8k", compression_pct=10.0, retention_pct=99.0)
@@ -77,6 +181,33 @@ def test_run_manager_compare_runs():
         cmp_incompat = RunManager.compare_runs("run_gsm_1", "run_arc_1", runs_root=tmpdir)
         assert cmp_incompat.is_compatible is False
         assert any("Incompatible benchmarks" in note for note in cmp_incompat.compatibility_notes)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "compatible"),
+    [
+        ("data/A.jsonl", "data/A.jsonl", True),
+        ("data/A.jsonl", "data/a.jsonl", False),
+        (None, "data/a.jsonl", True),
+        ("data/A.jsonl", None, True),
+    ],
+)
+def test_compare_custom_dataset_sources(tmp_path, left, right, compatible):
+    for name, filename, source in (("a", "manifest.json", left), ("b", "results.json", right)):
+        run = tmp_path / name
+        run.mkdir()
+        artifact = {"benchmark": "custom"}
+        if source is not None:
+            artifact["dataset"] = {"source": source}
+        (run / filename).write_text(json.dumps(artifact), encoding="utf-8")
+
+    result = RunManager.compare_runs("a", "b", runs_root=str(tmp_path))
+
+    assert result.is_compatible is compatible
+    assert result.compatibility_notes == (
+        [] if compatible else ["Incompatible dataset sources. Scores cannot be directly compared."]
+    )
+    assert "_dataset_source" not in result.to_dict()["run_b"]
 
 
 def test_run_manager_logs():

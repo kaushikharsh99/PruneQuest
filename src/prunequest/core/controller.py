@@ -6,10 +6,12 @@ Fully decoupled from specific model families or benchmarks.
 import os
 import shutil
 import time
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Union, Callable
 import torch
 
 from prunequest.config import PruneQuestConfig
+from prunequest.datasets.scorers import ScorerRegistry
+from prunequest.events import EventBus, EventCategory, EventPhase, check_cancelled, emit_event
 from prunequest.exceptions import BenchmarkError
 from prunequest.models.base import BaseModelAdapter
 from prunequest.models.registry import ModelRegistry
@@ -41,9 +43,13 @@ class SearchController:
         constraints: Optional[ConstraintSuite] = None,
         tracker: Optional[ExperimentTracker] = None,
         exporter: Optional[CheckpointExporter] = None,
+        event_bus: Optional[EventBus] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ):
         self.config = config
         self.run_dir = config.output_dir
+        self.event_bus = event_bus
+        self.cancel_check = cancel_check
         self.tracker = tracker or ExperimentTracker(self.run_dir)
         self.exporter = exporter or CheckpointExporter(os.path.join(self.run_dir, "checkpoints"))
 
@@ -79,17 +85,30 @@ class SearchController:
 
         # Multi-benchmark constraints
         self.constraints: ConstraintSuite = constraints or ConstraintSuite()
-        if not self.constraints.constraints:
-            for b_name in self.benchmarks:
+        self._default_constraints = not self.constraints.constraints
+        if self._default_constraints:
+            for b_name, benchmark in self.benchmarks.items():
                 self.constraints.add_constraint(
                     b_name,
-                    MetricSpec(name=b_name, higher_is_better=True, retention=config.pruning.retain),
+                    MetricSpec(
+                        name=benchmark.metric_name,
+                        higher_is_better=benchmark.metric_direction != "lower",
+                        retention=config.pruning.retain,
+                    ),
                 )
 
         self.baselines: Dict[str, EvaluationResult] = {}
         self.baseline_accuracy: Optional[float] = None  # Primary benchmark baseline
         self.baseline_params: Optional[int] = None
         self.accepted_checkpoints: List[Dict[str, Any]] = []
+        self._restored_from_tracker: bool = False
+
+    def _sync_metric(self, name: str, benchmark: BaseBenchmark) -> None:
+        # LM Eval resolves its metric only after evaluation. Keep explicit constraints intact.
+        if self._default_constraints:
+            spec = self.constraints.constraints[name]
+            spec.name = benchmark.metric_name
+            spec.higher_is_better = benchmark.metric_direction != "lower"
 
     @property
     def benchmark(self) -> Optional[BaseBenchmark]:
@@ -136,6 +155,7 @@ class SearchController:
                 max_samples=eval_samples,
                 device=self.adapter.device,
             )
+            self._sync_metric(b_name, benchmark)
             self.baselines[b_name] = eval_res
             combined_scores.append(eval_res.accuracy)
 
@@ -189,6 +209,8 @@ class SearchController:
             "status": "baseline",
             "checkpoint_path": self.config.model.model_id,
         }
+        if len(self.benchmarks) > 1:
+            self.tracker.log_iteration(root_record)
         self.accepted_checkpoints.append(root_record)
         self.tracker.update_pareto_frontier(self.accepted_checkpoints)
 
@@ -206,6 +228,7 @@ class SearchController:
         if self.baseline_accuracy is None:
             existing_baseline = self.tracker.get_baseline()
             if existing_baseline:
+                self._restored_from_tracker = True
                 self.baseline_accuracy = existing_baseline["accuracy"]
                 self.baseline_params = existing_baseline["params_after"]
                 self.accepted_checkpoints = self.tracker.get_all_accepted()
@@ -234,12 +257,15 @@ class SearchController:
         val_split = self.config.benchmark.split
         val_samples = self._get_split_samples(val_split)
 
+        primary_bench = list(self.benchmarks.values())[0]
+        if self._restored_from_tracker and not primary_bench.data_splits:
+            primary_bench.load_data()
+
         screen_split = "screening" if any("screening" in b.data_splits for b in self.benchmarks.values()) else "smoke"
         screen_samples = min(self.config.benchmark.screening_size, val_samples or self.config.benchmark.screening_size)
 
-        primary_bench = list(self.benchmarks.values())[0]
-
         while iteration < self.config.pruning.max_iterations:
+            check_cancelled(self.cancel_check)
             iteration += 1
 
             if self.config.pruning.time_budget_sec:
@@ -269,16 +295,61 @@ class SearchController:
                 break
 
             best_candidate = None
-            best_screen_score = -1.0
+            best_screen_score = float("-inf")
 
             # 3. Phase 1: Fast Screening across candidate pool
-            for cand in cands:
+            for cand_idx, cand in enumerate(cands, start=1):
+                check_cancelled(self.cancel_check)
                 layer_idx = cand.target_info["layer_idx"]
-                layer_backup = self.adapter.model.model.layers[layer_idx]
+                cand_desc = f"Remove layer {layer_idx}"
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_PROPOSED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": cand_idx,
+                        "max_candidates": len(cands),
+                        "candidate_id": cand.candidate_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_SCREENING_STARTED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": cand_idx,
+                        "candidate_id": cand.candidate_id,
+                        "operation_description": cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                layer_backup = self.adapter.get_layers()[layer_idx]
+                layer_type_backup = self._get_layer_type(layer_idx)
 
                 prune_res = self.pruner.apply_pruning(self.adapter, cand)
                 if not prune_res.validation_passed:
-                    self._rollback_layer(layer_idx, layer_backup)
+                    self._rollback_layer(layer_idx, layer_backup, layer_type=layer_type_backup)
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                        EventPhase.SCREENING,
+                        {
+                            "candidate_index": cand_idx,
+                            "candidate_id": cand.candidate_id,
+                            "passed": False,
+                            "loss": 0.0,
+                        },
+                        cancel_check=self.cancel_check,
+                    )
+                    emit_event(
+                        self.event_bus,
+                        EventCategory.ROLLBACK_COMPLETED,
+                        EventPhase.SCREENING,
+                        {"candidate_index": cand_idx, "candidate_id": cand.candidate_id, "operation_description": cand_desc},
+                        cancel_check=self.cancel_check,
+                    )
                     continue
 
                 screen_res = primary_bench.evaluate(
@@ -289,10 +360,24 @@ class SearchController:
                     device=self.adapter.device,
                 )
 
-                self._rollback_layer(layer_idx, layer_backup)
+                self._rollback_layer(layer_idx, layer_backup, layer_type=layer_type_backup)
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_SCREENING_COMPLETED,
+                    EventPhase.SCREENING,
+                    {
+                        "candidate_index": cand_idx,
+                        "candidate_id": cand.candidate_id,
+                        "passed": True,
+                        "accuracy": screen_res.accuracy,
+                        "loss": 1.0 - screen_res.accuracy,
+                    },
+                    cancel_check=self.cancel_check,
+                )
 
-                if screen_res.accuracy > best_screen_score:
-                    best_screen_score = screen_res.accuracy
+                score = -screen_res.accuracy if primary_bench.metric_direction == "lower" else screen_res.accuracy
+                if score > best_screen_score:
+                    best_screen_score = score
                     best_candidate = cand
 
             if best_candidate is None:
@@ -300,8 +385,22 @@ class SearchController:
                 break
 
             # 4. Phase 2: Full Development Benchmark Validation
+            check_cancelled(self.cancel_check)
             best_layer_idx = best_candidate.target_info["layer_idx"]
-            best_layer_backup = self.adapter.model.model.layers[best_layer_idx]
+            best_cand_desc = f"Remove layer {best_layer_idx}"
+            emit_event(
+                self.event_bus,
+                EventCategory.VALIDATION_STARTED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": iteration,
+                    "candidate_id": best_candidate.candidate_id,
+                    "operation_description": best_cand_desc,
+                },
+                cancel_check=self.cancel_check,
+            )
+            best_layer_backup = self.adapter.get_layers()[best_layer_idx]
+            best_layer_type_backup = self._get_layer_type(best_layer_idx)
             prune_res = self.pruner.apply_pruning(self.adapter, best_candidate)
 
             candidate_eval_results: Dict[str, EvaluationResult] = {}
@@ -313,6 +412,7 @@ class SearchController:
                     max_samples=val_samples,
                     device=self.adapter.device,
                 )
+                self._sync_metric(b_name, benchmark)
                 candidate_eval_results[b_name] = cand_res
 
             # Multi-benchmark constraint checking
@@ -322,15 +422,63 @@ class SearchController:
             remaining_layers = len(self.adapter.get_layers())
             iter_id = f"iter_{iteration}_{best_candidate.candidate_id}"
             parent_id = "baseline" if iteration == 1 else f"iter_{iteration-1}"
-            retention_pct = (primary_res.accuracy / self.baseline_accuracy * 100.0) if self.baseline_accuracy > 0 else 0.0
+            if primary_bench.name in details:
+                retention_pct = details[primary_bench.name]["retention_pct"]
+            else:
+                retention_pct = ScorerRegistry.compute_retention_pct(
+                    self.baseline_accuracy, primary_res.accuracy, primary_bench.metric_direction != "lower"
+                )
+            compression_pct = (
+                ((self.baseline_params - prune_res.params_after) / self.baseline_params) * 100.0
+                if self.baseline_params
+                else 0.0
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.VALIDATION_COMPLETED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": iteration,
+                    "candidate_id": best_candidate.candidate_id,
+                    "accuracy": primary_res.accuracy,
+                    "accuracy_retention_pct": retention_pct,
+                    "compression_pct": compression_pct,
+                    "passed": all_passed,
+                    "peak_vram_gb": primary_res.peak_vram_gb,
+                },
+                cancel_check=self.cancel_check,
+            )
             acc_metrics = compute_accuracy_metrics(primary_res.correct, primary_res.total, baseline_acc=self.baseline_accuracy)
 
             if not all_passed:
                 # Rollback candidate: failed multi-benchmark constraint!
-                self._rollback_layer(best_layer_idx, best_layer_backup)
+                self._rollback_layer(best_layer_idx, best_layer_backup, layer_type=best_layer_type_backup)
                 clean_gpu_memory(self.adapter.device)
 
                 fail_summary = "; ".join(f"{k}: {v['reason']}" for k, v in details.items() if not v["passed"])
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "reason": fail_summary,
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.VALIDATION,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
                 rej_record = {
                     "iteration_id": iter_id,
                     "parent_id": parent_id,
@@ -361,6 +509,13 @@ class SearchController:
             # 5. Checkpoint Export
             self._ensure_disk_space()
             ckpt_name = f"checkpoint_layers_{remaining_layers}"
+            emit_event(
+                self.event_bus,
+                EventCategory.CHECKPOINT_EXPORT_STARTED,
+                EventPhase.CHECKPOINT,
+                {"candidate_index": iteration, "checkpoint_name": ckpt_name},
+                cancel_check=self.cancel_check,
+            )
             ckpt_dir = self.exporter.export(
                 adapter=self.adapter,
                 checkpoint_name=ckpt_name,
@@ -384,8 +539,38 @@ class SearchController:
                 reload_ok, reload_msg = True, "skipped"
 
             if not reload_ok:
-                self._rollback_layer(best_layer_idx, best_layer_backup)
+                self._rollback_layer(best_layer_idx, best_layer_backup, layer_type=best_layer_type_backup)
                 clean_gpu_memory(self.adapter.device)
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CHECKPOINT_REJECTED,
+                    EventPhase.CHECKPOINT,
+                    {"candidate_index": iteration, "checkpoint_path": ckpt_dir, "reason": reload_msg},
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.CANDIDATE_REJECTED,
+                    EventPhase.CHECKPOINT,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "reason": f"reload failed: {reload_msg}",
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
+                emit_event(
+                    self.event_bus,
+                    EventCategory.ROLLBACK_COMPLETED,
+                    EventPhase.CHECKPOINT,
+                    {
+                        "candidate_index": iteration,
+                        "candidate_id": best_candidate.candidate_id,
+                        "operation_description": best_cand_desc,
+                    },
+                    cancel_check=self.cancel_check,
+                )
 
                 rej_record = {
                     "iteration_id": iter_id,
@@ -442,6 +627,30 @@ class SearchController:
             self.tracker.log_generations(iter_id, val_split, primary_res.records)
             self.accepted_checkpoints.append(record)
             self.tracker.update_pareto_frontier(self.accepted_checkpoints)
+            emit_event(
+                self.event_bus,
+                EventCategory.CHECKPOINT_VERIFIED,
+                EventPhase.CHECKPOINT,
+                {"candidate_index": iteration, "checkpoint_path": ckpt_dir},
+                cancel_check=self.cancel_check,
+            )
+            emit_event(
+                self.event_bus,
+                EventCategory.CANDIDATE_ACCEPTED,
+                EventPhase.VALIDATION,
+                {
+                    "candidate_index": iteration,
+                    "candidate_id": best_candidate.candidate_id,
+                    "operation_description": record["operation_description"],
+                    "params_after": prune_res.params_after,
+                    "compression_pct": compression_pct,
+                    "accuracy": primary_res.accuracy,
+                    "accuracy_retention_pct": retention_pct,
+                    "checkpoint_path": ckpt_dir,
+                    "peak_vram_gb": primary_res.peak_vram_gb,
+                },
+                cancel_check=self.cancel_check,
+            )
 
             if progress_callback:
                 progress_callback(record)
@@ -449,6 +658,7 @@ class SearchController:
             clean_gpu_memory(self.adapter.device)
 
         self.tracker.export_csv()
+        self._restored_from_tracker = True
         latest = self.tracker.get_latest_accepted()
         if not latest:
             latest = self.accepted_checkpoints[-1] if self.accepted_checkpoints else {}
@@ -465,12 +675,18 @@ class SearchController:
             "run_dir": self.run_dir,
         }
 
-    def _rollback_layer(self, layer_idx: int, layer_module: torch.nn.Module):
+    def _get_layer_type(self, layer_idx: int) -> Optional[str]:
+        layer_types = getattr(self.adapter.model.config, "layer_types", None)
+        if layer_types is not None and 0 <= layer_idx < len(layer_types):
+            return layer_types[layer_idx]
+        return None
+
+    def _rollback_layer(self, layer_idx: int, layer_module: torch.nn.Module, layer_type: Optional[str] = None):
         layers = self.adapter.get_layers()
         layers.insert(layer_idx, layer_module)
         self.adapter.model.config.num_hidden_layers = len(layers)
         if hasattr(self.adapter.model.config, "layer_types") and self.adapter.model.config.layer_types is not None:
-            self.adapter.model.config.layer_types.insert(layer_idx, "full_attention")
+            self.adapter.model.config.layer_types.insert(layer_idx, layer_type or "full_attention")
         for idx, layer in enumerate(layers):
             if hasattr(layer, "layer_idx"):
                 layer.layer_idx = idx
@@ -513,6 +729,7 @@ class SearchController:
         self.baseline_params = baseline_record["params_after"]
         self.accepted_checkpoints = self.tracker.get_all_accepted()
 
+        self._restored_from_tracker = True
         latest = self.tracker.get_latest_accepted()
         if not latest or latest["status"] == "baseline":
             self.adapter.load()

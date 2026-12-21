@@ -32,6 +32,8 @@ export interface BenchmarkInfo {
   description: string;
   category: string;
   recommended: boolean;
+  available: boolean;
+  requires_extra: 'eval' | null;
 }
 
 export interface DatasetInput {
@@ -108,6 +110,32 @@ export interface StartOptimizationRequest {
   output_dir?: string;
   batch_size?: number;
   max_iterations?: number;
+  calibration_dataset?: string;
+  split?: string;
+  model_revision?: string;
+  benchmark_constraints?: BenchmarkConstraintItem[];
+}
+
+export interface BenchmarkConstraintItem {
+  benchmark: string;
+  retention: number;
+}
+
+export interface FrontierCheckpoint {
+  iteration_id: string;
+  params: number;
+  param_retention_pct: number;
+  accuracy: number;
+  accuracy_retention_pct: number;
+  checkpoint_path: string;
+  artifact_available: boolean;
+}
+
+export interface RunArtifactsResponse {
+  run_id: string;
+  resolved_config_yaml?: string | null;
+  history_csv?: string | null;
+  pareto_frontier_json?: string | null;
 }
 
 export type ActiveOptimization =

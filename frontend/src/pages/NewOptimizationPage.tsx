@@ -49,6 +49,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const [batchSize, setBatchSize] = useState<number | undefined>(undefined);
   const [maxIterations, setMaxIterations] = useState<number | undefined>(undefined);
   const [outputDir, setOutputDir] = useState<string>('');
+  const [calibrationDataset, setCalibrationDataset] = useState<string>('');
+  const [metric, setMetric] = useState<string>('');
+  const [customSplit, setCustomSplit] = useState<string>('');
+  const [extraConstraints, setExtraConstraints] = useState<Array<{ benchmark: string; retention: number }>>([]);
 
   // Catalog & Inspection State
   const [benchmarks, setBenchmarks] = useState<BenchmarkInfo[]>([]);
@@ -127,6 +131,11 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           output_dir: outputDir.trim() || undefined,
           batch_size: batchSize,
           max_iterations: maxIterations,
+          calibration_dataset: calibrationDataset.trim() || undefined,
+          metric: metric.trim() || undefined,
+          split: customSplit.trim() || undefined,
+          model_revision: modelRevision.trim() || undefined,
+          benchmark_constraints: extraConstraints.length > 0 ? extraConstraints : undefined,
         };
         const plan = await runPreflight(req, controller.signal);
         if (!controller.signal.aborted) setPreflightPlan(plan);
@@ -155,6 +164,11 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     batchSize,
     maxIterations,
     outputDir,
+    calibrationDataset,
+    metric,
+    customSplit,
+    modelRevision,
+    extraConstraints,
   ]);
 
   const handleStartOptimization = async () => {
@@ -174,6 +188,11 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
         output_dir: outputDir.trim() || undefined,
         batch_size: batchSize,
         max_iterations: maxIterations,
+        calibration_dataset: calibrationDataset.trim() || undefined,
+        metric: metric.trim() || undefined,
+        split: customSplit.trim() || undefined,
+        model_revision: modelRevision.trim() || undefined,
+        benchmark_constraints: extraConstraints.length > 0 ? extraConstraints : undefined,
       };
       const res = await startOptimization(req);
       onStartJob(res.run_id);
@@ -183,6 +202,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     }
   };
 
+  const needsLmEval = benchmarks.some((b) => b.requires_extra === 'eval' && b.available === false);
   const query = benchmarkQuery.trim().toLowerCase();
   const visibleBenchmarks = benchmarks.filter((benchmark) =>
     [benchmark.name, benchmark.category, benchmark.description].some((value) =>
@@ -359,6 +379,12 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   {visibleBenchmarks.length} of {benchmarks.length} benchmarks · Selected: {selectedBenchmark}
                 </p>
               </div>
+              {needsLmEval && (
+                <p id="lm-eval-hint" className="text-xs text-stone-700">
+                  To enable LM Eval benchmarks, run <code>pip install 'prunequest[eval]'</code> in
+                  the environment running Studio, then restart Studio.
+                </p>
+              )}
               {visibleBenchmarks.length === 0 && (
                 <p className="text-xs text-stone-600">{query ? 'No benchmarks match your search.' : 'No catalog benchmarks available.'}</p>
               )}
@@ -367,10 +393,12 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 {visibleBenchmarks.map((b) => (
                   <label
                     key={b.name}
-                    className={`block p-3.5 rounded-xl border cursor-pointer transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
-                      selectedBenchmark === b.name
-                        ? 'border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
-                        : 'border-surface-border bg-surface-50 hover:bg-surface-100'
+                    className={`block p-3.5 rounded-xl border transition-all focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-sage-700 ${
+                      b.available === false
+                        ? 'border-surface-border bg-surface-100 cursor-not-allowed'
+                        : selectedBenchmark === b.name
+                          ? 'cursor-pointer border-sage-500 bg-sage-50/60 ring-2 ring-sage-500/20'
+                          : 'cursor-pointer border-surface-border bg-surface-50 hover:bg-surface-100'
                     }`}
                   >
                     <input
@@ -378,12 +406,19 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                       name="benchmark"
                       value={b.name}
                       checked={selectedBenchmark === b.name}
+                      disabled={b.available === false}
+                      aria-describedby={b.available === false ? 'lm-eval-hint' : undefined}
                       onChange={() => setSelectedBenchmark(b.name)}
                       className="sr-only"
                     />
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-stone-900 text-sm">{b.name}</span>
-                      {b.recommended && (
+                      {b.requires_extra === 'eval' && (
+                        <span className="text-xs font-medium text-stone-700">
+                          {b.available === false ? 'Unavailable · LM Eval extra required' : 'LM Eval'}
+                        </span>
+                      )}
+                      {b.recommended && b.available !== false && (
                         <span className="text-[10px] font-bold uppercase tracking-wider bg-sage-200 text-sage-800 px-1.5 py-0.5 rounded">
                           Recommended
                         </span>
@@ -555,10 +590,13 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 </span>
               </div>
               <div className="bg-white p-2.5 rounded-lg border border-surface-border">
-                <span className="text-stone-400 block text-[10px] uppercase">Peak VRAM</span>
+                <span className="text-stone-400 block text-[10px] uppercase">
+                  {preflightPlan.device === 'cpu' ? 'Estimated RAM' : 'Estimated VRAM'}
+                </span>
                 <span className="font-bold text-stone-900">
-                  {preflightPlan.estimated_peak_memory_gb.toFixed(1)} GB /{' '}
-                  {preflightPlan.hardware_memory_gb.toFixed(1)} GB
+                  {preflightPlan.estimated_peak_memory_gb.toFixed(1)} GB est. /{' '}
+                  {preflightPlan.hardware_memory_gb.toFixed(1)} GB{' '}
+                  {preflightPlan.device === 'cpu' ? 'RAM' : 'VRAM'}
                 </span>
               </div>
               <div className="bg-white p-2.5 rounded-lg border border-surface-border">
@@ -659,6 +697,87 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   placeholder="Auto (based on preset)"
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">Calibration Dataset (Optional)</label>
+                <input
+                  type="text"
+                  value={calibrationDataset}
+                  onChange={(e) => setCalibrationDataset(e.target.value)}
+                  placeholder="e.g. wikitext or path/to/calib.jsonl"
+                  className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">Evaluation Metric (Optional)</label>
+                <input
+                  type="text"
+                  value={metric}
+                  onChange={(e) => setMetric(e.target.value)}
+                  placeholder="e.g. exact_match, math_verify, perplexity"
+                  className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-stone-700 mb-1">Dataset Split (Optional)</label>
+                <input
+                  type="text"
+                  value={customSplit}
+                  onChange={(e) => setCustomSplit(e.target.value)}
+                  placeholder="e.g. validation, test, dev"
+                  className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-2 border-t border-surface-border pt-3">
+                <div className="flex items-center justify-between">
+                  <label className="font-medium text-stone-700">Additional Benchmark Retention Constraints (#82)</label>
+                  <button
+                    type="button"
+                    onClick={() => setExtraConstraints([...extraConstraints, { benchmark: 'arc_challenge', retention: 0.95 }])}
+                    className="text-sage-700 hover:text-sage-900 font-semibold"
+                  >
+                    + Add Constraint
+                  </button>
+                </div>
+                {extraConstraints.map((c, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={c.benchmark}
+                      onChange={(e) => {
+                        const next = [...extraConstraints];
+                        next[idx] = { ...next[idx], benchmark: e.target.value };
+                        setExtraConstraints(next);
+                      }}
+                      placeholder="Benchmark name"
+                      className="flex-1 px-3 py-1.5 rounded-lg border border-surface-border bg-white"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.5"
+                      max="1.0"
+                      value={c.retention}
+                      onChange={(e) => {
+                        const next = [...extraConstraints];
+                        next[idx] = { ...next[idx], retention: parseFloat(e.target.value) || 0.95 };
+                        setExtraConstraints(next);
+                      }}
+                      className="w-24 px-3 py-1.5 rounded-lg border border-surface-border bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setExtraConstraints(extraConstraints.filter((_, i) => i !== idx))}
+                      className="text-rose-600 font-semibold px-2"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
               </div>
 
               <div>

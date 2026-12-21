@@ -5,6 +5,7 @@ Benchmark and Dataset inspection API routes for PruneQuest Studio.
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from prunequest.benchmarks.registry import BenchmarkRegistry
 from prunequest.datasets import DatasetInspector
 from prunequest.studio.schemas import BenchmarkInfo
 
@@ -54,8 +55,27 @@ class DatasetActionRequest(BaseModel):
 
 @router.get("/benchmarks", response_model=List[BenchmarkInfo])
 def get_benchmarks():
-    """Returns supported native benchmarks."""
-    return DEFAULT_BENCHMARKS
+    """List benchmarks with availability for the current Studio installation."""
+    known = {b.name: b for b in DEFAULT_BENCHMARKS}
+    registered = BenchmarkRegistry.list_benchmarks(include_unavailable=True)
+    names = dict.fromkeys((*known, *registered))
+    result = []
+    for name in names:
+        metadata = registered.get(name)
+        if metadata is None:
+            continue
+        is_harness = metadata["source"] == "lm_evaluation_harness"
+        available = metadata.get("available", True)
+        info = known.get(name) or BenchmarkInfo(
+            name=name,
+            description=f"Registered PruneQuest benchmark '{name}'",
+            category="registered",
+        )
+        result.append(info.model_copy(update={
+            "available": available,
+            "requires_extra": "eval" if is_harness else None,
+        }))
+    return result
 
 
 @router.post("/datasets/inspect")
@@ -98,6 +118,7 @@ def preview_dataset(req: DatasetActionRequest):
             explicit_input=req.input_column,
             explicit_target=req.target_column,
             limit=req.limit,
+            split=req.split,
         )
         return {"samples": samples}
     except Exception as e:

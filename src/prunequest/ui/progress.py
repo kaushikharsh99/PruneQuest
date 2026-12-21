@@ -85,13 +85,15 @@ class LiveProgressDashboard:
         cat = event.event_type
 
         # Update metadata
-        if cat == EventCategory.RUN_STARTED:
-            self.model_id = payload.get("model_id", self.model_id)
-            self.benchmark = payload.get("benchmark", self.benchmark).upper()
-            self.strategy = payload.get("strategy", self.strategy).upper()
-            self.device = payload.get("device", self.device)
+        if cat in (EventCategory.RUN_STARTED, EventCategory.RUN_RESUMED):
+            self.model_id = payload.get("model_id") or self.model_id
+            self.benchmark = (payload.get("benchmark") or self.benchmark).upper()
+            self.strategy = (payload.get("strategy") or self.strategy).upper()
+            self.device = payload.get("device") or self.device
             self.retention_target = payload.get("retention", self.retention_target)
-            self.preset = payload.get("preset", self.preset).upper()
+            self.preset = (payload.get("preset") or self.preset).upper()
+            if cat == EventCategory.RUN_RESUMED:
+                self.current_status_msg = "Resuming optimization..."
 
         elif cat == EventCategory.PREFLIGHT_COMPLETED:
             self.completed_milestones.add("Hardware & Preflight verified")
@@ -265,6 +267,8 @@ class PlainProgressRenderer:
         msg = None
         if cat == EventCategory.RUN_STARTED:
             msg = f"Started optimization: model={payload.get('model_id')} benchmark={payload.get('benchmark')} strategy={payload.get('strategy')}"
+        elif cat == EventCategory.RUN_RESUMED:
+            msg = f"Resumed optimization: model={payload.get('model_id')} benchmark={payload.get('benchmark')} strategy={payload.get('strategy')}"
         elif cat == EventCategory.BASELINE_COMPLETED:
             msg = f"Baseline established: accuracy={payload.get('accuracy', 0.0)*100:.2f}% params={payload.get('total_params', 0):,}"
         elif cat == EventCategory.CANDIDATE_PROPOSED:

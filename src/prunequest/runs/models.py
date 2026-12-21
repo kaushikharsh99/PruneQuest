@@ -53,9 +53,12 @@ class RunDetails:
     resolved_config_path: Optional[str] = None
     stopping_reason: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    _dataset_source: Optional[str] = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        result.pop("_dataset_source")
+        return result
 
 
 @dataclass

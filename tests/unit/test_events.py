@@ -104,3 +104,42 @@ def test_event_logger_persistence():
         assert lines[0]["event_type"] == EventCategory.RUN_STARTED
         assert lines[1]["event_type"] == EventCategory.CANDIDATE_ACCEPTED
         assert lines[1]["payload"]["gain"] == 0.1
+
+
+def test_progress_renderers_handle_run_resumed():
+    import io
+    from prunequest.ui.progress import LiveProgressDashboard, PlainProgressRenderer
+
+    event = OptimizationEvent.create(
+        run_id="run_resume_1",
+        sequence=5,
+        event_type=EventCategory.RUN_RESUMED,
+        phase=EventPhase.PREFLIGHT,
+        payload={
+            "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+            "benchmark": "gsm8k",
+            "strategy": "joint",
+            "device": "cpu",
+            "retention": 0.98,
+            "preset": "quick",
+        },
+    )
+
+    dashboard = LiveProgressDashboard()
+    dashboard.on_event(event)
+    assert dashboard.model_id == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert dashboard.benchmark == "GSM8K"
+    assert dashboard.strategy == "JOINT"
+    assert dashboard.device == "cpu"
+    assert dashboard.retention_target == 0.98
+    assert dashboard.preset == "QUICK"
+    assert dashboard.current_status_msg == "Resuming optimization..."
+
+    stream = io.StringIO()
+    renderer = PlainProgressRenderer(stream=stream)
+    renderer.handle_event(event)
+    output = stream.getvalue()
+    assert "Resumed optimization:" in output
+    assert "model=Qwen/Qwen2.5-0.5B-Instruct" in output
+    assert "benchmark=gsm8k" in output
+    assert "strategy=joint" in output

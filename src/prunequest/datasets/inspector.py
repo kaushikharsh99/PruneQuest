@@ -95,16 +95,18 @@ class DatasetInspector:
         explicit_target: Optional[str] = None,
         prompt_template: str = "{{ input }}",
         system_prompt: Optional[str] = None,
+        split: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Generates rendered prompt preview cards for the dataset.
         """
         inspection = cls.inspect(
             source,
+            split=split,
             explicit_input=explicit_input,
             explicit_target=explicit_target,
         )
-        resolved = DatasetSourceResolver.resolve(source)
+        resolved = DatasetSourceResolver.resolve(source, split=split)
         sample_rows, _, _ = DatasetSourceResolver.read_preview_records(resolved, limit=limit)
 
         inp_col = inspection.input_column
@@ -167,9 +169,9 @@ class DatasetInspector:
                 errors=[str(e)],
             )
 
-        # Read samples
+        inspection_limit = 1000
         try:
-            sample_rows, total_count, detected_splits = DatasetSourceResolver.read_preview_records(resolved, limit=1000)
+            sample_rows, total_count, _ = DatasetSourceResolver.read_preview_records(resolved, limit=inspection_limit)
         except Exception as e:
             return DatasetValidationReport(
                 is_valid=False,
@@ -209,8 +211,7 @@ class DatasetInspector:
         if inp_col and tgt_col and not errors:
             # Test partitioning
             try:
-                # If local file, read full records for partition check
-                partitions, fp = DatasetPartitioner.partition_records(
+                _, fp = DatasetPartitioner.partition_records(
                     resolved_source=resolved,
                     raw_records=sample_rows,
                     input_col=inp_col,
@@ -224,6 +225,14 @@ class DatasetInspector:
                 )
                 partition_counts = fp.partition_counts
                 fingerprint_dict = fp.to_dict()
+                if len(sample_rows) == inspection_limit and total_count is not None and total_count > len(sample_rows):
+                    warnings.append(
+                        f"Sampled split counts: based on {len(sample_rows):,} inspected rows, not the full dataset."
+                    )
+                elif total_count is None and len(sample_rows) == inspection_limit:
+                    warnings.append(
+                        f"Split counts cover {len(sample_rows):,} inspected rows; total row count is unknown."
+                    )
             except Exception as e:
                 errors.append(f"Partition validation failed: {e}")
 

@@ -7,6 +7,7 @@ and concurrent-run locking without heavy model dependencies.
 import os
 import json
 import time
+from pathlib import Path
 from typing import List, Optional, Dict, Any
 
 from filelock import FileLock, Timeout
@@ -105,22 +106,33 @@ class RunManager:
         if os.path.isdir(candidate):
             return os.path.abspath(candidate)
 
-        # Search for matching run_id in runs_root subdirectories
+        # Check all manifests before considering results-only copies of a run.
+        results_only = []
         if os.path.isdir(runs_root):
             for entry in os.listdir(runs_root):
                 sub = os.path.join(runs_root, entry)
-                if os.path.isdir(sub):
-                    mf = os.path.join(sub, "manifest.json")
-                    if os.path.exists(mf):
-                        try:
-                            with open(mf, "r", encoding="utf-8") as f:
-                                data = json.load(f)
-                            if data.get("run_id") == run_id_or_path:
-                                return os.path.abspath(sub)
-                        except Exception:
-                            pass
+                if not os.path.isdir(sub):
+                    continue
+                manifest = os.path.join(sub, "manifest.json")
+                if not os.path.exists(manifest):
+                    results_only.append(sub)
+                elif cls._read_run_id(manifest) == run_id_or_path:
+                    return os.path.abspath(sub)
+
+        for sub in results_only:
+            if cls._read_run_id(os.path.join(sub, "results.json")) == run_id_or_path:
+                return os.path.abspath(sub)
 
         raise FileNotFoundError(f"Could not locate run directory for: '{run_id_or_path}'")
+
+    @staticmethod
+    def _read_run_id(path: str) -> Optional[str]:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return data.get("run_id") if isinstance(data, dict) else None
 
     @classmethod
     def list_runs(
@@ -179,6 +191,27 @@ class RunManager:
 
         return runs
 
+    @staticmethod
+    def _resolve_checkpoint(run_dir: str, stored: Optional[str]) -> Optional[str]:
+        if not stored:
+            return None
+
+        run = Path(run_dir)
+        path = Path(stored)
+        candidate = run / path
+        if os.path.exists(candidate):
+            return str(candidate)
+        if path.is_absolute() or ".." in path.parts:
+            return None
+
+        # Some runs record the output directory too (e.g. runs/example/best).
+        # Only accept a rebased path inside this run, independent of the caller's cwd.
+        for parent in run.parents:
+            candidate = parent / path
+            if run in candidate.parents and os.path.exists(candidate):
+                return str(candidate)
+        return None
+
     @classmethod
     def get_run(cls, run_id_or_path: str, runs_root: str = "runs") -> RunDetails:
         """
@@ -225,14 +258,23 @@ class RunManager:
         resumable = manifest_data.get("resumable", status in ("running", "interrupted"))
 
         res = results_data or manifest_data.get("results") or {}
+        dataset_source = None
+        for record in (manifest_data, results_data, manifest_data.get("results")):
+            dataset = record.get("dataset") if isinstance(record, dict) else None
+            source = dataset.get("source") if isinstance(dataset, dict) else None
+            if isinstance(source, str) and source.strip():
+                dataset_source = source
+                break
         orig_p = res.get("original_parameters", 0)
         final_p = res.get("final_parameters", orig_p)
         pruned_p = res.get("parameters_pruned", max(0, orig_p - final_p))
         comp_pct = res.get("parameters_pruned_pct", round((pruned_p / orig_p * 100), 2) if orig_p > 0 else 0.0)
 
         best_ckpt = manifest_data.get("checkpoint_directory") or res.get("best_checkpoint")
-        if best_ckpt and not os.path.isabs(best_ckpt):
-            best_ckpt = os.path.join(run_dir, best_ckpt)
+
+        # Fall back to manifest target for legacy runs.
+        target = manifest_data.get("retention_target")
+        target_pct = target * 100 if isinstance(target, (float, int)) else 99.0
 
         return RunDetails(
             run_id=run_id,
@@ -244,7 +286,7 @@ class RunManager:
             device=manifest_data.get("device", "auto"),
             status=status,
             resumable=resumable,
-            retention_target_pct=res.get("retention_target_pct", 99.0),
+            retention_target_pct=res.get("retention_target_pct", target_pct),
             original_parameters=orig_p,
             final_parameters=final_p,
             parameters_pruned=pruned_p,
@@ -252,7 +294,7 @@ class RunManager:
             baseline_accuracy=res.get("baseline_accuracy", 0.0),
             final_accuracy=res.get("final_accuracy", 0.0),
             accuracy_retention_pct=res.get("accuracy_retention_pct", 100.0),
-            best_checkpoint=best_ckpt if (best_ckpt and os.path.exists(best_ckpt)) else None,
+            best_checkpoint=cls._resolve_checkpoint(run_dir, best_ckpt),
             reload_verified=res.get("reload_verified", False),
             elapsed_time_sec=res.get("elapsed_time_sec", 0.0),
             created_at=manifest_data.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(run_dir))),
@@ -261,6 +303,7 @@ class RunManager:
             resolved_config_path=os.path.join(run_dir, "resolved_config.yaml") if os.path.exists(os.path.join(run_dir, "resolved_config.yaml")) else None,
             stopping_reason=res.get("stopping_reason"),
             metadata=manifest_data,
+            _dataset_source=dataset_source,
         )
 
     @classmethod
@@ -277,6 +320,10 @@ class RunManager:
         if a.benchmark.lower() != b.benchmark.lower():
             is_compatible = False
             notes.append(f"Incompatible benchmarks: '{a.benchmark}' vs '{b.benchmark}'. Scores cannot be directly compared.")
+
+        elif a._dataset_source and b._dataset_source and a._dataset_source != b._dataset_source:
+            is_compatible = False
+            notes.append("Incompatible dataset sources. Scores cannot be directly compared.")
 
         if a.model_id.lower() != b.model_id.lower():
             notes.append(f"Different base models: '{a.model_id}' vs '{b.model_id}'.")

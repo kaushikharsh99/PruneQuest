@@ -24,27 +24,47 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const [selectedForCompare, setSelectedForCompare] = useState<string[]>([]);
   const [comparisonResult, setComparisonResult] = useState<any | null>(null);
   const [comparing, setComparing] = useState<boolean>(false);
-
-  const loadRuns = () => {
-    setLoading(true);
-    fetchRuns(statusFilter === 'all' ? undefined : statusFilter, undefined)
-      .then((data) => {
-        setRuns(data);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  };
+  const [actionError, setActionError] = useState<string | null>(null);
+  const incompatible = comparisonResult?.is_compatible === false;
 
   useEffect(() => {
-    loadRuns();
+    const controller = new AbortController();
+
+    setLoading(true);
+
+    fetchRuns(
+      statusFilter === 'all' ? undefined : statusFilter,
+      undefined,
+      controller.signal
+    )
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setRuns(data);
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted && error?.name !== 'AbortError') {
+          console.error('Failed to load runs:', error);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
   }, [statusFilter]);
 
   const handleResume = async (runId: string) => {
+    setActionError(null);
     try {
       const res = await resumeRun(runId);
       onNavigate('running', res.run_id);
     } catch (e: any) {
-      alert(`Could not resume run: ${e.message}`);
+      setActionError(`Could not resume run: ${e.message}`);
     }
   };
 
@@ -63,11 +83,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const handleRunComparison = async () => {
     if (selectedForCompare.length !== 2) return;
     setComparing(true);
+    setActionError(null);
     try {
       const res = await compareRuns(selectedForCompare[0], selectedForCompare[1]);
       setComparisonResult(res);
     } catch (e: any) {
-      alert(`Comparison failed: ${e.message}`);
+      setActionError(`Comparison failed: ${e.message}`);
     } finally {
       setComparing(false);
     }
@@ -91,6 +112,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      {actionError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="font-semibold underline ml-4">Dismiss</button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -136,6 +163,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
               {comparisonResult.run_b.run_id}
             </h2>
             <button
+              aria-label="Close comparison"
               onClick={() => setComparisonResult(null)}
               className="text-stone-400 hover:text-stone-600"
             >
@@ -203,8 +231,17 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
             </div>
           </div>
 
-          <div className="bg-sage-50 border border-sage-200 p-3 rounded-xl text-xs text-sage-900 space-y-1">
-            <span className="font-bold">Delta Summary:</span>
+          <div
+            role="status"
+            className={`border p-3 rounded-xl text-xs space-y-1 ${
+              incompatible
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-sage-50 border-sage-200 text-sage-900'
+            }`}
+          >
+            <span className="font-bold">
+              {incompatible ? 'Incompatible runs — Delta Summary for reference only' : 'Delta Summary:'}
+            </span>
             <p>
               Compression Difference:{' '}
               <span className="font-semibold">{comparisonResult.compression_diff_pct}%</span> •
@@ -302,6 +339,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                     <td className="py-3 px-3">
                       <input
                         type="checkbox"
+                        aria-label={`Select run ${run.run_id} for comparison`}
                         checked={selectedForCompare.includes(run.run_id)}
                         onChange={() => handleToggleCompare(run.run_id)}
                         className="rounded accent-sage-700 cursor-pointer"

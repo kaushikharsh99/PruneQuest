@@ -46,7 +46,7 @@ def test_optimizer_retention_rejection(tmp_path):
                     with patch("prunequest.flap.pruning.manager.PruningStateManager.backup_mlp_weights"):
                         with patch("prunequest.flap.pruning.manager.PruningStateManager.restore_mlp_weights") as mock_restore:
                             with patch("prunequest.flap.evaluation.screening.ProxyScreeningEvaluator.evaluate_loss") as mock_screen:
-                                with patch("prunequest.flap.evaluation.gsm8k.GSM8KEvaluator.evaluate") as mock_eval:
+                                with patch.object(optimizer.benchmark, "evaluate") as mock_eval:
                                     # Screening passes
                                     mock_screen.return_value = EvaluationResult(total=1, correct=0, accuracy=0.0, loss=1.0, perplexity=2.7)
                                     # Baseline: 1.0; Candidate evaluation: 0.80 (below 0.99 retention)
@@ -86,7 +86,7 @@ def test_nonfinite_candidate_is_rejected_before_acceptance(tmp_path):
          patch("prunequest.flap.pruning.slicer.MLPSlicer.apply_plan"), \
          patch("prunequest.flap.pruning.manager.PruningStateManager.backup_mlp_weights"), \
          patch("prunequest.flap.pruning.manager.PruningStateManager.restore_mlp_weights") as restore, \
-         patch("prunequest.flap.evaluation.gsm8k.GSM8KEvaluator.evaluate") as evaluate:
+         patch.object(optimizer, "_evaluate_benchmark") as evaluate:
         evaluate.return_value = EvaluationResult(total=2, correct=2, accuracy=1.0)
         optimizer.optimize(resume=False)
 
@@ -108,7 +108,7 @@ def test_nonfinite_baseline_aborts_before_acceptance(tmp_path):
     optimizer.model.return_value.loss.item.side_effect = [1.0, float("nan")]
     optimizer.tokenizer = MagicMock(return_value={"input_ids": torch.tensor([[1, 2]])})
     optimizer.splits = {"screening": [DatasetSample(id=str(i), question="q", gold_answer="a") for i in range(2)]}
-    with patch("prunequest.flap.evaluation.gsm8k.GSM8KEvaluator.evaluate") as evaluate:
+    with patch.object(optimizer, "_evaluate_benchmark") as evaluate:
         with pytest.raises(ValueError, match="1/2 valid samples"):
             optimizer.establish_baseline()
     evaluate.assert_not_called()

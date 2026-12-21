@@ -5,7 +5,7 @@ without downloading full model weights upfront.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Any, Optional, List
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
@@ -49,6 +49,7 @@ class PreflightPlan:
     dataset_task_type: Optional[str] = None
     dataset_scorer: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
+    inspection_report: Optional[Any] = None
 
     @property
     def disk_sufficient(self) -> bool:
@@ -89,8 +90,8 @@ class PreflightChecker:
         search_limit, evaluation_batch_size = AutoConfigBuilder.search_limits(
             resolved_strat, preset_cfg, max_iterations, batch_size
         )
-        hw = HardwareInspector.inspect(output_dir)
         resolved_device = HardwareInspector.resolve_device(device)
+        hw = HardwareInspector.inspect(output_dir, device=resolved_device)
 
         # Inspect dataset if provided
         dataset_fmt = None
@@ -176,6 +177,7 @@ class PreflightChecker:
             dataset_task_type=dataset_task,
             dataset_scorer=dataset_scorer,
             warnings=warnings,
+            inspection_report=report,
         )
 
     @classmethod

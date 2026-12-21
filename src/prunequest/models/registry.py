@@ -4,7 +4,7 @@ Model adapter registry and dynamic loader.
 
 from typing import Dict, Type
 from prunequest.models.base import BaseModelAdapter
-from prunequest.models.discovery import ModelInspector
+from prunequest.models.discovery import ArchitectureClass, ModelInspector
 from prunequest.models.qwen2 import Qwen2Adapter
 from prunequest.models.llama import LlamaAdapter
 from prunequest.models.mistral import MistralAdapter
@@ -49,6 +49,31 @@ class ModelRegistry:
         Detect model architecture using ModelInspector and return initialized adapter instance.
         """
         report = ModelInspector.inspect(model_id_or_path)
+        desc = report.descriptor
+
+        if (
+            desc.quantization_type is not None
+            or report.adapter_name == "quantized"
+            or desc.is_moe
+            or desc.is_multimodal
+            or desc.is_encoder_decoder
+            or desc.architecture_class
+            in (
+                ArchitectureClass.QUANTIZED,
+                ArchitectureClass.DECODER_ONLY_MOE,
+                ArchitectureClass.MULTIMODAL,
+                ArchitectureClass.ENCODER_DECODER,
+                ArchitectureClass.ENCODER_ONLY,
+                ArchitectureClass.HYBRID_SSM,
+                ArchitectureClass.RECURRENT_SSM,
+            )
+        ):
+            notes = "; ".join(report.notes)
+            raise ModelAdapterError(
+                f"Model '{model_id_or_path}' has unsupported or non-prunable architecture "
+                f"'{desc.architecture_class.value}' (model_type='{desc.model_type}'). "
+                f"Inspection notes: {notes}"
+            )
 
         adapter_name = report.adapter_name
         adapter_cls = None
@@ -85,6 +110,38 @@ class ModelRegistry:
             )
 
         return adapter_cls(
+            model_id_or_path=model_id_or_path,
+            device=device,
+            torch_dtype=torch_dtype,
+        )
+
+    @classmethod
+    def resolve_adapter_class(
+        cls,
+        model_id_or_path: str,
+        trust_remote_code: bool = False,
+    ) -> Type[BaseModelAdapter]:
+        """Resolve the adapter class for a model without loading weights."""
+        try:
+            from transformers import AutoConfig
+            cfg = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code)
+            model_type = str(getattr(cfg, "model_type", "")).lower()
+            if model_type in cls._registry:
+                return cls._registry[model_type]
+        except Exception:
+            pass
+        return cls.get_adapter(model_id_or_path=model_id_or_path).__class__
+
+    @classmethod
+    def create_adapter(
+        cls,
+        model_id_or_path: str,
+        device: str = "cuda:0",
+        torch_dtype: str = "bfloat16",
+        trust_remote_code: bool = False,
+    ) -> BaseModelAdapter:
+        """Alias for get_adapter() for FLAP/JIPO callers."""
+        return cls.get_adapter(
             model_id_or_path=model_id_or_path,
             device=device,
             torch_dtype=torch_dtype,

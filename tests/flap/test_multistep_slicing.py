@@ -1,3 +1,4 @@
+import pytest
 import torch
 import torch.nn as nn
 from prunequest.flap.allocation import PruningAllocator
@@ -71,3 +72,26 @@ def test_multistep_incremental_slicing():
     assert model.layers[0].mlp.gate_proj.out_features == 54
     assert model.layers[0].mlp.down_proj.in_features == 54
     assert len(active_channels[0]) == 54
+
+
+def test_nonuniform_plan_is_rejected_before_mutating_model():
+    """Issue #85: global adaptive allocation can produce unequal per-layer widths, which
+    standard checkpoint serialization cannot describe. Reject it before slicing."""
+    model = DummyModel(num_layers=2, hidden=16, intermediate=64)
+    original_weights = {name: p.detach().clone() for name, p in model.state_dict().items()}
+    scores = {
+        0: torch.cat([torch.zeros(40), torch.ones(24)]),
+        1: torch.cat([torch.zeros(10), torch.ones(54)]),
+    }
+    plan = PruningAllocator.allocate_global_adaptive(scores, prune_ratio=0.5)
+    assert len(set(len(v) for v in plan.keep_indices.values())) > 1
+
+    with pytest.raises(ValueError, match="non-uniform|uniform"):
+        MLPSlicer.apply_plan(model, plan)
+
+    # The model must be left untouched when the plan is rejected.
+    assert model.layers[0].mlp.gate_proj.out_features == 64
+    assert model.layers[1].mlp.down_proj.in_features == 64
+    assert model.config.intermediate_size == 64
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(tensor, original_weights[name])

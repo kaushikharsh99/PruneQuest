@@ -144,16 +144,21 @@ class ReportGenerator:
             lines.append(table_df.to_markdown(index=False))
             lines.append("")
 
-        lines.extend([
-            "## Visualizations",
-            "",
-            "![Pareto Frontier](plots/pareto_frontier.png)",
-            "![Accuracy vs Parameters](plots/accuracy_vs_parameters.png)",
-            "![Accuracy vs Pruning Pct](plots/accuracy_vs_pruning_pct.png)",
-            "![Throughput vs Parameters](plots/throughput_vs_parameters.png)",
-            "![Peak VRAM vs Parameters](plots/vram_vs_parameters.png)",
-            "",
-        ])
+        plot_labels = {
+            "pareto_frontier": "Pareto Frontier",
+            "accuracy_vs_parameters": "Accuracy vs Parameters",
+            "accuracy_vs_pruning_pct": "Accuracy vs Pruning Pct",
+            "throughput_vs_parameters": "Throughput vs Parameters",
+            "vram_vs_parameters": "Peak VRAM vs Parameters",
+        }
+        images = []
+        for key, label in plot_labels.items():
+            path = plot_paths.get(key)
+            if path and os.path.isfile(path):
+                relative_path = os.path.relpath(path, self.reports_dir).replace(os.sep, "/")
+                images.append(f"![{label}]({relative_path})")
+        if images:
+            lines.extend(["## Visualizations", "", *images, ""])
 
         with open(report_file, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))

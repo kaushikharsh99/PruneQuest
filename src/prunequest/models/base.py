@@ -83,6 +83,22 @@ class BaseModelAdapter(ABC):
         """Return the list of transformer blocks."""
         pass
 
+    def get_mlp_modules(self) -> List[torch.nn.Module]:
+        """Return list of MLP modules across all transformer layers."""
+        return [layer.mlp for layer in self.get_layers() if hasattr(layer, "mlp")]
+
+    def get_mlp_intermediate_size(self, layer_idx: int) -> int:
+        """Return the current intermediate channel count for the specified layer."""
+        layers = self.get_layers()
+        mlp = layers[layer_idx].mlp
+        if hasattr(mlp, "gate_proj") and hasattr(mlp.gate_proj, "out_features"):
+            return int(mlp.gate_proj.out_features)
+        if hasattr(mlp, "up_proj") and hasattr(mlp.up_proj, "out_features"):
+            return int(mlp.up_proj.out_features)
+        if hasattr(mlp, "down_proj") and hasattr(mlp.down_proj, "in_features"):
+            return int(mlp.down_proj.in_features)
+        return 0
+
     @abstractmethod
     def prune_layer(self, layer_idx: int) -> Tuple[int, int]:
         """

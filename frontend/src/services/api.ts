@@ -11,6 +11,8 @@ import {
   StartOptimizationRequest,
   RunSummaryItem,
   RunDetailItem,
+  RunArtifactsResponse,
+  FrontierCheckpoint,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -126,12 +128,22 @@ export async function fetchActiveOptimization(): Promise<ActiveOptimization> {
   return res.json();
 }
 
-export async function fetchRuns(status?: string, model?: string): Promise<RunSummaryItem[]> {
+export async function fetchRuns(
+  status?: string,
+  model?: string,
+  signal?: AbortSignal
+): Promise<RunSummaryItem[]> {
   const query = new URLSearchParams();
+
   if (status) query.set('status', status);
   if (model) query.set('model', model);
-  const res = await fetch(`${BASE_URL}/runs?${query.toString()}`);
+
+  const res = await fetch(`${BASE_URL}/runs?${query.toString()}`, {
+    signal,
+  });
+
   if (!res.ok) throw new Error('Failed to fetch runs library');
+
   return res.json();
 }
 
@@ -168,5 +180,40 @@ export async function resumeRun(runId: string): Promise<{ job_id: string; run_id
 export async function compareRuns(runA: string, runB: string): Promise<any> {
   const res = await fetch(`${BASE_URL}/runs/compare?run_a=${encodeURIComponent(runA)}&run_b=${encodeURIComponent(runB)}`);
   if (!res.ok) throw new Error('Failed to compare runs');
+  return res.json();
+}
+
+export async function fetchRunArtifacts(runId: string, signal?: AbortSignal): Promise<RunArtifactsResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/artifacts`, { signal });
+  if (!res.ok) throw new Error(`Failed to fetch artifacts for run '${runId}'`);
+  return res.json();
+}
+
+export async function deleteRun(runId: string): Promise<void> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to delete run '${runId}'`);
+  }
+}
+
+export async function fetchRunFrontier(runId: string, signal?: AbortSignal): Promise<{ run_id: string; frontier: FrontierCheckpoint[] }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/frontier`, { signal });
+  if (!res.ok) throw new Error('Failed to load Pareto frontier');
+  return res.json();
+}
+
+export async function exportFrontierCheckpoint(runId: string, iterationId: string): Promise<{ output_dir: string }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/frontier/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ iteration_id: iterationId, validate_checkpoint: true }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to export frontier checkpoint');
+  }
   return res.json();
 }

@@ -29,10 +29,16 @@ def compute_block_influence(
     Lower BI indicates high representation similarity across the block (high redundancy).
     """
     model.eval()
-    if not hasattr(model, "model") or not hasattr(model.model, "layers"):
+    if hasattr(model, "model") and hasattr(model.model, "layers"):
+        layers = model.model.layers
+    elif hasattr(model, "layers"):
+        layers = model.layers
+    elif hasattr(model, "transformer") and hasattr(model.transformer, "h"):
+        layers = model.transformer.h
+    else:
         return []
 
-    num_layers = len(model.model.layers)
+    num_layers = len(layers)
     subset = calibration_samples[:max_samples]
     layer_cosine_sims = [0.0] * num_layers
     sample_count = 0

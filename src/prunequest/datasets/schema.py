@@ -200,7 +200,8 @@ class TaskTypeDetector:
         sample_inputs = [str(r.get(input_col, "")).strip() for r in schema.sample_rows[:20] if r.get(input_col) is not None]
 
         # 3. Multiple choice via single-letter answers
-        if all(len(t) == 1 and t.upper() in "ABCD" for t in sample_targets if t):
+        non_empty_targets = [t for t in sample_targets if t]
+        if non_empty_targets and all(len(t) == 1 and t.upper() in "ABCD" for t in non_empty_targets):
             return (
                 TaskType.MULTIPLE_CHOICE,
                 "Detected single-letter answers (A, B, C, D). Evaluated using multiple-choice accuracy protocol."

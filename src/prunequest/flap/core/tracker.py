@@ -15,8 +15,10 @@ class ExperimentTracker:
     Records pruning iterations, candidate evaluations, metrics, and checkpoints.
     """
 
-    def __init__(self, output_dir: str):
+    def __init__(self, output_dir: str, benchmark_name: Optional[str] = None, metric_name: Optional[str] = None):
         self.output_dir = output_dir
+        self.benchmark_name = benchmark_name
+        self.metric_name = metric_name
         os.makedirs(output_dir, exist_ok=True)
         self.db_path = os.path.join(output_dir, "experiments.db")
         self.jsonl_path = os.path.join(output_dir, "history.jsonl")
@@ -50,23 +52,65 @@ class ExperimentTracker:
                 status TEXT,
                 rejection_reason TEXT,
                 checkpoint_path TEXT,
-                created_at TEXT
+                created_at TEXT,
+                benchmark TEXT,
+                benchmark_metric TEXT
             )
             """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(iterations)")}
+            if "benchmark" not in columns:
+                conn.execute("ALTER TABLE iterations ADD COLUMN benchmark TEXT")
+            if "benchmark_metric" not in columns:
+                conn.execute("ALTER TABLE iterations ADD COLUMN benchmark_metric TEXT")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )
+            """)
+            if self.benchmark_name:
+                conn.execute(
+                    "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark', ?)",
+                    (self.benchmark_name,),
+                )
+            if self.metric_name:
+                conn.execute(
+                    "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark_metric', ?)",
+                    (self.metric_name,),
+                )
+            conn.commit()
+
+    def set_benchmark(self, benchmark_name: str, metric_name: str):
+        if self.benchmark_name == benchmark_name and self.metric_name == metric_name:
+            return
+        self.benchmark_name = benchmark_name
+        self.metric_name = metric_name
+        with self._get_connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark', ?)",
+                (benchmark_name,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('benchmark_metric', ?)",
+                (metric_name,),
+            )
             conn.commit()
 
     def log_candidate(self, record: Dict[str, Any]):
         timestamp = datetime.now(timezone.utc).isoformat()
         rec = dict(record)
         rec.setdefault("created_at", timestamp)
+        rec.setdefault("benchmark", self.benchmark_name)
+        rec.setdefault("benchmark_metric", self.metric_name)
 
         with self._get_connection() as conn:
             conn.execute("""
             INSERT OR REPLACE INTO iterations (
                 candidate_id, step_index, prune_ratio, params_before, params_after, params_removed,
                 screening_loss, screening_ppl, accuracy, num_correct, sample_size, retention_pct,
-                tokens_per_sec, peak_vram_gb, elapsed_sec, status, rejection_reason, checkpoint_path, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tokens_per_sec, peak_vram_gb, elapsed_sec, status, rejection_reason, checkpoint_path, created_at,
+                benchmark, benchmark_metric
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 rec.get("candidate_id"),
                 rec.get("step_index", 0),
@@ -87,6 +131,8 @@ class ExperimentTracker:
                 rec.get("rejection_reason", ""),
                 rec.get("checkpoint_path", ""),
                 rec.get("created_at", timestamp),
+                rec.get("benchmark"),
+                rec.get("benchmark_metric"),
             ))
             conn.commit()
 
@@ -109,24 +155,59 @@ class ExperimentTracker:
 
     def get_baseline(self) -> Optional[Dict[str, Any]]:
         with self._get_connection() as conn:
-            cur = conn.execute("SELECT * FROM iterations WHERE candidate_id = 'baseline'")
+            query = "SELECT * FROM iterations WHERE candidate_id = 'baseline'"
+            params = ()
+            if self.benchmark_name:
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
+                    params += (self.metric_name,)
+            cur = conn.execute(query, params)
             row = cur.fetchone()
             return dict(row) if row else None
 
     def get_latest_accepted(self) -> Optional[Dict[str, Any]]:
         with self._get_connection() as conn:
-            cur = conn.execute("SELECT * FROM iterations WHERE status = 'accepted' ORDER BY step_index DESC LIMIT 1")
+            query = "SELECT * FROM iterations WHERE status = 'accepted'"
+            params = ()
+            if self.benchmark_name:
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
+                    params += (self.metric_name,)
+            query += " ORDER BY step_index DESC LIMIT 1"
+            cur = conn.execute(query, params)
             row = cur.fetchone()
             return dict(row) if row else None
 
     def get_best_accepted(self) -> Optional[Dict[str, Any]]:
         with self._get_connection() as conn:
             # Best is the smallest parameter count among accepted checkpoints
-            cur = conn.execute("SELECT * FROM iterations WHERE status = 'accepted' ORDER BY params_after ASC LIMIT 1")
+            query = "SELECT * FROM iterations WHERE status = 'accepted'"
+            params = ()
+            if self.benchmark_name:
+                query += " AND (benchmark IS NULL OR benchmark = ?)"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
+                    params += (self.metric_name,)
+            query += " ORDER BY params_after ASC LIMIT 1"
+            cur = conn.execute(query, params)
             row = cur.fetchone()
             return dict(row) if row else None
 
     def get_all_records(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
-            cur = conn.execute("SELECT * FROM iterations ORDER BY step_index ASC")
+            query = "SELECT * FROM iterations"
+            params = ()
+            if self.benchmark_name:
+                query += " WHERE (benchmark IS NULL OR benchmark = ?)"
+                params = (self.benchmark_name,)
+                if self.metric_name:
+                    query += " AND (benchmark_metric IS NULL OR benchmark_metric = ?)"
+                    params += (self.metric_name,)
+            query += " ORDER BY step_index ASC"
+            cur = conn.execute(query, params)
             return [dict(r) for r in cur.fetchall()]

@@ -10,6 +10,49 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
 
+def ensure_iterations_schema(conn: sqlite3.Connection) -> None:
+    """Create the canonical `iterations` and `pareto_frontier` tables if missing."""
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS iterations (
+            iteration_id TEXT PRIMARY KEY,
+            experiment_name TEXT,
+            parent_id TEXT,
+            pruning_type TEXT,
+            operation_description TEXT,
+            params_before INTEGER,
+            params_after INTEGER,
+            params_removed INTEGER,
+            param_retention_pct REAL,
+            stage TEXT,
+            sample_size INTEGER,
+            num_correct INTEGER,
+            accuracy REAL,
+            accuracy_ci_lower REAL,
+            accuracy_ci_upper REAL,
+            accuracy_retention_pct REAL,
+            tokens_per_sec REAL,
+            peak_vram_gb REAL,
+            elapsed_time_sec REAL,
+            status TEXT,
+            rejection_reason TEXT,
+            checkpoint_path TEXT,
+            timestamp TEXT
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pareto_frontier (
+            iteration_id TEXT PRIMARY KEY,
+            params INTEGER,
+            param_retention_pct REAL,
+            accuracy REAL,
+            accuracy_retention_pct REAL,
+            checkpoint_path TEXT,
+            timestamp TEXT
+        )
+    """)
+
+
 class ExperimentTracker:
     """
     Manages structured iteration logs, candidate records, and Pareto frontiers.
@@ -28,45 +71,7 @@ class ExperimentTracker:
 
     def _init_db(self):
         with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS iterations (
-                    iteration_id TEXT PRIMARY KEY,
-                    experiment_name TEXT,
-                    parent_id TEXT,
-                    pruning_type TEXT,
-                    operation_description TEXT,
-                    params_before INTEGER,
-                    params_after INTEGER,
-                    params_removed INTEGER,
-                    param_retention_pct REAL,
-                    stage TEXT,
-                    sample_size INTEGER,
-                    num_correct INTEGER,
-                    accuracy REAL,
-                    accuracy_ci_lower REAL,
-                    accuracy_ci_upper REAL,
-                    accuracy_retention_pct REAL,
-                    tokens_per_sec REAL,
-                    peak_vram_gb REAL,
-                    elapsed_time_sec REAL,
-                    status TEXT,
-                    rejection_reason TEXT,
-                    checkpoint_path TEXT,
-                    timestamp TEXT
-                )
-            """)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS pareto_frontier (
-                    iteration_id TEXT PRIMARY KEY,
-                    params INTEGER,
-                    param_retention_pct REAL,
-                    accuracy REAL,
-                    accuracy_retention_pct REAL,
-                    checkpoint_path TEXT,
-                    timestamp TEXT
-                )
-            """)
+            ensure_iterations_schema(conn)
             conn.commit()
 
     def log_iteration(self, record: Dict[str, Any]):

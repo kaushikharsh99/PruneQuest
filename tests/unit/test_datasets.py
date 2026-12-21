@@ -113,6 +113,13 @@ def test_task_type_detection():
     task, reason = TaskTypeDetector.detect(schema, "prompt", "chosen")
     assert task == TaskType.UNSUPPORTED
 
+    # 4. Empty/whitespace targets must not falsely classify as multiple_choice
+    rows_empty_tgt = [{"question": "Q1", "answer": ""}, {"question": "Q2", "answer": "   "}]
+    schema, _, _, _, _ = FieldDetector.analyze_schema(rows_empty_tgt)
+    task, _ = TaskTypeDetector.detect(schema, "question", "answer")
+    assert task != TaskType.MULTIPLE_CHOICE
+    assert task == TaskType.EXACT_ANSWER
+
 
 def test_scorer_registry_and_direction():
     # Math verify resolution
