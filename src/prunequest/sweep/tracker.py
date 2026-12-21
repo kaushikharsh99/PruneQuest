@@ -193,7 +193,7 @@ class JointExperimentTracker:
                 record.get("params_after", 0),
                 record.get("params_removed", 0),
                 record.get("param_retention_pct", 100.0),
-                "validation",
+                record.get("stage", "validation"),
                 0,
                 0,
                 record.get("accuracy", 0.0),

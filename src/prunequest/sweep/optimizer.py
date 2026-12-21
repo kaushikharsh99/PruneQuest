@@ -1022,6 +1022,15 @@ class JointIncrementalOptimizer:
                         max_length=self.config.calibration.max_length,
                     )
                     loss_thresh = self._get_screening_loss_threshold()
+                    trial = {
+                        "trial_id": alt_id,
+                        "iteration": iteration,
+                        "action_type": alt.candidate_type,
+                        "parent_id": parent_id,
+                        "operation_description": alt_desc,
+                        "params_before": current_model_params,
+                        "screening_loss": alt_screen.loss,
+                    }
 
                     alt_loss_finite = alt_screen.loss is not None and math.isfinite(alt_screen.loss)
                     if not alt_loss_finite or alt_screen.loss > loss_thresh:
@@ -1047,7 +1056,18 @@ class JointIncrementalOptimizer:
                         else:
                             console.print(f"      [red]✘ Rejected by Screening:[/red] Loss {alt_screen.loss} is invalid or exceeds threshold {loss_thresh:.4f}")
                         self.tracker.record_screening_rejection_savings()
+                        params_after = sum(p.numel() for p in self.model.parameters())
                         JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                        self.tracker.log_trial({
+                            **trial,
+                            "params_after": params_after,
+                            "params_removed": current_model_params - params_after,
+                            "param_retention_pct": params_after / self.baseline_params * 100.0,
+                            "accuracy_retention_pct": 0.0,
+                            "stage": "screening",
+                            "status": "rejected_screen",
+                            "rejection_reason": alt_reason,
+                        })
                         emit_event(
                             self.event_bus,
                             EventCategory.CANDIDATE_REJECTED,
@@ -1205,8 +1225,19 @@ class JointIncrementalOptimizer:
                             f"(Retention: [red]{retention_pct:.2f}%[/red] < Target: {self.config.pruning.retention * 100:.1f}%)"
                         )
                         console.print("      [cyan]↺ Transactional Rollback:[/cyan] Restored model in-memory.")
-                        # Rejection of alternative
+                        reason = f"Retention {retention_pct:.1f}% below target {self.config.pruning.retention * 100:.1f}%"
                         JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                        self.tracker.log_trial({
+                            **trial,
+                            "params_after": alt_curr_params,
+                            "params_removed": current_model_params - alt_curr_params,
+                            "param_retention_pct": alt_curr_params / self.baseline_params * 100.0,
+                            "accuracy": alt_eval.accuracy,
+                            "accuracy_retention_pct": retention_pct,
+                            "status": "rejected_retention",
+                            "rejection_reason": reason,
+                            "elapsed_time_sec": alt_eval.total_time_sec,
+                        })
                         emit_event(
                             self.event_bus,
                             EventCategory.CANDIDATE_REJECTED,
@@ -1214,7 +1245,7 @@ class JointIncrementalOptimizer:
                             {
                                 "candidate_index": iteration,
                                 "candidate_id": alt_id,
-                                "reason": f"Retention {retention_pct:.1f}% below target {self.config.pruning.retention*100:.1f}%",
+                                "reason": reason,
                                 "operation_description": alt_desc,
                             },
                             cancel_check=self.cancel_check,

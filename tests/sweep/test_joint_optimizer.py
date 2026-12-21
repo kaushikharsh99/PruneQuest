@@ -2,6 +2,7 @@
 Unit tests for Joint Incremental Pruning Optimizer (JIPO) and Full Sweep Engine.
 """
 
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
@@ -417,3 +418,63 @@ def test_joint_optimizer_resume(tmp_path):
     assert summary["status"] == "completed"
     assert optimizer.block_pruning_exhausted is True
     assert any(r["iteration"] == 2 for r in optimizer.tracker.records)
+
+
+@pytest.mark.parametrize("reject_at", ["screen", "retention"])
+def test_rejected_fallback_trial_persists_counts_before_rollback(tmp_path, monkeypatch, reject_at):
+    cfg = JointSweepConfig(output_dir=str(tmp_path), pruning=JointPruningConfig(retention=0.95))
+    cfg.model.device = "cpu"
+    optimizer = JointIncrementalOptimizer(cfg)
+    model = DummyModel(num_layers=3, hidden_size=4, intermediate_size=8)
+    model.embedding = nn.Embedding(11, 4)
+    optimizer.model = model
+    optimizer.baseline_accuracy = 0.8
+    optimizer.baseline_loss = 1.0
+    before = sum(p.numel() for p in model.parameters())
+    removed = sum(p.numel() for p in model.model.layers[1].parameters())
+    optimizer.baseline_params = before
+
+    candidate = JointCandidate(
+        candidate_type="block_only", block_idx=1, plan=None, estimated_params_removed=1,
+    )
+    monkeypatch.setattr(optimizer, "_propose_candidates", lambda: {"block_only": candidate})
+    monkeypatch.setattr(optimizer, "_get_screening_loss_threshold", lambda: 1.5)
+    loss = 2.0 if reject_at == "screen" else 1.0
+    monkeypatch.setattr("prunequest.sweep.optimizer.ProxyScreeningEvaluator.evaluate_loss",
+                        lambda *args, **kwargs: SimpleNamespace(loss=loss))
+    evaluate = MagicMock(return_value=SimpleNamespace(accuracy=0.4, total_time_sec=0.1))
+    monkeypatch.setattr(optimizer, "_evaluate_benchmark", evaluate)
+    monkeypatch.setattr("prunequest.sweep.optimizer.CheckpointValidator.validate",
+                        lambda *args, **kwargs: (True, "OK"))
+
+    result = optimizer.optimize(max_iterations=1, resume=False)
+
+    assert sum(p.numel() for p in model.parameters()) == before
+    reloaded = JointExperimentTracker(str(tmp_path))
+    trials = [r for r in reloaded.records if r["action_type"] == "block_only"]
+    assert len(trials) == 1
+    trial = trials[0]
+    assert trial["status"] == f"rejected_{reject_at}"
+    assert trial["trial_id"] == "iter_1_block_only"
+    assert trial["parent_id"] == "baseline"
+    assert trial["params_before"] == before
+    assert trial["params_after"] == before - removed
+    assert trial["params_removed"] == removed
+    assert trial["param_retention_pct"] == pytest.approx(100 * (before - removed) / before)
+    assert trial["screening_loss"] == loss
+    assert trial["rejection_reason"]
+    assert not trial["checkpoint_path"]
+    assert result["metrics"]["accepted_trials"] == 1
+    assert result["best_checkpoint"]["trial_id"] == "baseline"
+
+    with sqlite3.connect(reloaded.db_path) as conn:
+        stage = conn.execute("SELECT stage FROM iterations WHERE iteration_id = ?", (trial["trial_id"],)).fetchone()
+    if reject_at == "screen":
+        evaluate.assert_not_called()
+        assert stage == ("screening",)
+    else:
+        evaluate.assert_called_once()
+        assert stage == ("validation",)
+        assert trial["accuracy"] == pytest.approx(0.4)
+        assert trial["accuracy_retention_pct"] == pytest.approx(50.0)
+        assert trial["elapsed_time_sec"] == pytest.approx(0.1)
