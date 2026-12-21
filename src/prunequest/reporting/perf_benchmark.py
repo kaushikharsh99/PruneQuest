@@ -52,7 +52,7 @@ class InferencePerfBenchmarker:
         input_ids = torch.randint(0, min(vocab_size, 1000), (1, config.prompt_length), dtype=torch.long)
         attention_mask = torch.ones_like(input_ids)
         use_cuda = "cuda" in str(config.device) and torch.cuda.is_available()
-        
+
         if use_cuda:
             input_ids = input_ids.to(config.device)
             attention_mask = attention_mask.to(config.device)
@@ -70,23 +70,23 @@ class InferencePerfBenchmarker:
         if use_cuda:
             torch.cuda.synchronize(config.device)
             torch.cuda.reset_peak_memory_stats(config.device)
-            
+
         prefill_ms_list: List[float] = []
         decode_tps_list: List[float] = []
         for _ in range(max(1, config.repeat_runs)):
             if use_cuda:
                 torch.cuda.synchronize(config.device)
-                
+
             t0 = time.perf_counter()
             with torch.inference_mode():
                 _ = model(input_ids=input_ids, attention_mask=attention_mask)
             if use_cuda:
                 torch.cuda.synchronize(config.device)
-                
+
             prefill_ms_list.append((time.perf_counter() - t0) * 1000.0)
             if use_cuda:
                 torch.cuda.synchronize(config.device)
-                
+
             t1 = time.perf_counter()
             with torch.inference_mode():
                 out = model.generate(
@@ -98,7 +98,7 @@ class InferencePerfBenchmarker:
                 )
             if use_cuda:
                 torch.cuda.synchronize(config.device)
-                
+
             gen_elapsed = max(time.perf_counter() - t1, 1e-6)
             generated_tokens = max(1, int(out.shape[1] - input_ids.shape[1]))
             decode_tps_list.append(generated_tokens / gen_elapsed)

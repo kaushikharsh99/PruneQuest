@@ -63,4 +63,4 @@ def test_cpu_timing_does_not_call_cuda(monkeypatch):
     assert metrics.prefill_latency_ms == 1000.0
     assert metrics.decode_tokens_per_sec == 2.0
     assert metrics.peak_memory_gb == 0.0
-    
+
