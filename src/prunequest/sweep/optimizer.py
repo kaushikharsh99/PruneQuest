@@ -857,7 +857,7 @@ class JointIncrementalOptimizer:
                     self._record_block_removal(joint_cand.block_idx)
                     self.profiles_valid = False  # Invalidate cached profile due to block deletion
 
-                    curr_params = sum(p.numel() for p in self.model.parameters())
+                    curr_params = curr_params_val
                     total_removed = self.baseline_params - curr_params
                     total_pct = (total_removed / self.baseline_params) * 100.0
 
@@ -1187,7 +1187,7 @@ class JointIncrementalOptimizer:
                     )
 
                     if alt_passed_val:
-                        curr_params = sum(p.numel() for p in self.model.parameters())
+                        curr_params = alt_curr_params
                         if alt.candidate_type == "block_only":
                             self.total_blocks_removed += 1
                             self._record_block_removal(alt.block_idx)
