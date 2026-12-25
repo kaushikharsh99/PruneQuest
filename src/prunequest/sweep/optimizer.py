@@ -201,7 +201,7 @@ class JointIncrementalOptimizer:
 
         self.baseline_params = sum(p.numel() for p in self.model.parameters())
 
-    def run_baseline(self) -> Dict[str, Any]:
+    def run_baseline(self, cached_baseline: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Establishes the unpruned baseline for loss and the configured benchmark."""
         existing = self.tracker.get_baseline()
         if existing and (existing.get("screening_loss") is None or not math.isfinite(existing["screening_loss"])):
@@ -211,6 +211,39 @@ class JointIncrementalOptimizer:
             self.baseline_loss = existing.get("screening_loss", 0.0)
             self.baseline_params = existing.get("params_after", self.baseline_params)
             return existing
+
+        if cached_baseline is not None:
+            cached_loss = cached_baseline.get("screening_loss")
+            cached_acc = cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy"))
+            if (
+                cached_loss is not None
+                and isinstance(cached_loss, (int, float))
+                and math.isfinite(cached_loss)
+                and cached_loss >= 0.0
+                and cached_acc is not None
+            ):
+                self.baseline_loss = float(cached_loss)
+                self.baseline_accuracy = float(cached_acc)
+                self.baseline_params = int(cached_baseline.get("original_parameters", self.baseline_params))
+                record = {
+                    "trial_id": "baseline",
+                    "iteration": 0,
+                    "action_type": "baseline",
+                    "parent_id": "none",
+                    "params_before": self.baseline_params,
+                    "params_after": self.baseline_params,
+                    "params_removed": 0,
+                    "param_retention_pct": 100.0,
+                    "screening_loss": self.baseline_loss,
+                    "accuracy": self.baseline_accuracy,
+                    "accuracy_retention_pct": 100.0,
+                    "status": "accepted",
+                    "rejection_reason": "",
+                    "checkpoint_path": "unpruned_baseline",
+                    "elapsed_time_sec": 0.0,
+                }
+                self.tracker.log_trial(record)
+                return record
 
         dev = self.config.model.device
 

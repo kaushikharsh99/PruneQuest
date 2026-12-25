@@ -185,9 +185,10 @@ class FLAPOptimizer:
 
         return self.importance_scores
 
-    def establish_baseline(self) -> Dict[str, Any]:
+    def establish_baseline(self, cached_baseline: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Evaluates unpruned model baseline on screening and acceptance splits.
+        Reuses a compatible cached_baseline dict when provided to skip redundant eval.
         """
         existing = self.tracker.get_baseline()
         if existing:
@@ -197,6 +198,41 @@ class FLAPOptimizer:
                 raise ValueError("Stored baseline screening loss must be finite; establish a new baseline")
             self.baseline_params = existing["params_after"]
             return existing
+
+        if cached_baseline is not None:
+            cached_loss = cached_baseline.get("screening_loss")
+            cached_acc = cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy"))
+            if (
+                cached_loss is not None
+                and isinstance(cached_loss, (int, float))
+                and math.isfinite(cached_loss)
+                and cached_acc is not None
+            ):
+                self.baseline_loss = float(cached_loss)
+                self.baseline_accuracy = float(cached_acc)
+                self.baseline_params = int(cached_baseline.get("original_parameters", self.baseline_params))
+                baseline_record = {
+                    "candidate_id": "baseline",
+                    "step_index": 0,
+                    "prune_ratio": 0.0,
+                    "params_before": self.baseline_params,
+                    "params_after": self.baseline_params,
+                    "params_removed": 0,
+                    "screening_loss": self.baseline_loss,
+                    "screening_ppl": cached_baseline.get("screening_ppl"),
+                    "accuracy": self.baseline_accuracy,
+                    "num_correct": cached_baseline.get("num_correct", 0),
+                    "sample_size": cached_baseline.get("sample_size", 0),
+                    "retention_pct": 100.0,
+                    "tokens_per_sec": 0.0,
+                    "peak_vram_gb": 0.0,
+                    "elapsed_sec": 0.0,
+                    "status": "accepted",
+                    "rejection_reason": "",
+                    "checkpoint_path": self.config.model.model_id,
+                }
+                self.tracker.log_candidate(baseline_record)
+                return baseline_record
 
         # Proxy screening baseline
         screen_res = ProxyScreeningEvaluator.evaluate_loss(
