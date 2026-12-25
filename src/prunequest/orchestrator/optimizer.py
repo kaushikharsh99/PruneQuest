@@ -314,6 +314,7 @@ class UnifiedOptimizer:
             raw_res: Dict[str, Any] = {}
             best_ckpt_source: Optional[str] = None
             interrupted = False
+            baseline_cache_info: Optional[Dict[str, Any]] = None
 
             try:
                 if cancel_check:
@@ -325,7 +326,6 @@ class UnifiedOptimizer:
                     if cancel_check():
                         raise KeyboardInterrupt("Optimization cancelled by user request.")
                 # Step 3: Strategy Execution with Event Logging
-                baseline_cache_info: Optional[Dict[str, Any]] = None
                 b_cache = None
                 b_key = None
                 cached_baseline: Optional[Dict[str, Any]] = None
