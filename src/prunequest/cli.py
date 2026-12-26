@@ -6,7 +6,7 @@ import os
 import sys
 import signal
 import platform
-from typing import Optional
+from typing import List, Optional
 
 # Prevent BrokenPipeError / Python traceback when piping CLI output to head, tail, or grep
 try:
@@ -1234,6 +1234,108 @@ def studio_command(
         reload=reload,
         allow_remote=allow_remote,
     )
+
+
+@app.command("update")
+def update_command(
+    source: str = typer.Option(
+        "auto",
+        "--source",
+        help="Install source: auto (GitHub until PyPI is live), git, or pypi",
+    ),
+    version: Optional[str] = typer.Option(
+        None,
+        "--version",
+        help="Optional release tag or version pin (e.g. v0.3.0)",
+    ),
+    extra: Optional[List[str]] = typer.Option(
+        None,
+        "--extra",
+        "-e",
+        help="Optional extras to preserve/install (repeatable or comma-separated, e.g. studio,eval)",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print planned upgrade commands without making changes",
+    ),
+):
+    """Update PruneQuest in place for managed-env, uv tool, editable, or pip installs."""
+    from prunequest.lifecycle import build_update_plan, detect_install_info, execute_lifecycle_plan
+
+    clean_source = source.strip().lower()
+    if clean_source not in ("auto", "git", "pypi"):
+        console.print(f"[bold red]Invalid source:[/bold red] '{source}'. Choose auto, git, or pypi.")
+        raise typer.Exit(2)
+
+    try:
+        info = detect_install_info()
+        plan = build_update_plan(info, source=clean_source, version=version, extras=extra)  # type: ignore[arg-type]
+        if dry_run:
+            console.print(f"[bold cyan]Dry run[/bold cyan] (mode: [green]{plan.mode}[/green])")
+            for note in plan.notes:
+                console.print(f"[dim]{note}[/dim]")
+            for cmd in plan.commands:
+                console.print(f"  $ {' '.join(cmd)}")
+            return
+
+        for note in plan.notes:
+            console.print(f"[dim]{note}[/dim]")
+        execute_lifecycle_plan(plan, info, dry_run=False)
+        console.print(f"[bold green]✔ PruneQuest updated[/bold green] (mode: {plan.mode}).")
+    except (ValueError, RuntimeError) as exc:
+        console.print(f"[bold red]Update failed:[/bold red] {exc}")
+        raise typer.Exit(1)
+
+
+@app.command("uninstall")
+def uninstall_command(
+    purge: bool = typer.Option(
+        False,
+        "--purge",
+        help="Also delete managed data under ~/.prunequest (preserves workspace runs by default)",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Skip interactive confirmation prompt",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print planned uninstall actions without removing files",
+    ),
+):
+    """Uninstall PruneQuest cleanly while preserving experiment runs unless --purge is set."""
+    from prunequest.lifecycle import build_uninstall_plan, detect_install_info, execute_lifecycle_plan
+
+    try:
+        info = detect_install_info()
+        plan = build_uninstall_plan(info, purge=purge)
+        console.print(f"Detected install mode: [bold cyan]{plan.mode}[/bold cyan]")
+        for note in plan.notes:
+            console.print(f"[dim]{note}[/dim]")
+        for cmd in plan.commands:
+            console.print(f"  $ {' '.join(cmd)}")
+        for target in plan.remove_paths:
+            console.print(f"  rm -rf {target}")
+
+        if dry_run:
+            console.print("[bold cyan]Dry run complete.[/bold cyan] No files removed.")
+            return
+
+        if not yes:
+            confirmed = typer.confirm("Proceed with uninstalling PruneQuest?", default=False)
+            if not confirmed:
+                console.print("Cancelled.")
+                raise typer.Exit(0)
+
+        execute_lifecycle_plan(plan, info, dry_run=False)
+        console.print("[bold green]✔ PruneQuest uninstalled.[/bold green]")
+    except (ValueError, RuntimeError) as exc:
+        console.print(f"[bold red]Uninstall failed:[/bold red] {exc}")
+        raise typer.Exit(1)
 
 
 def main():
