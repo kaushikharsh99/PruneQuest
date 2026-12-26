@@ -18,6 +18,7 @@ import {
   QuantizeExportResponse,
   PromptTestRequest,
   PromptTestResponse,
+  PruningRecipe,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -261,5 +262,11 @@ export async function runPromptTest(
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Prompt smoke test failed');
   }
+  return res.json();
+}
+
+export async function fetchRecipes(): Promise<PruningRecipe[]> {
+  const res = await fetch(`${BASE_URL}/models/recipes`);
+  if (!res.ok) throw new Error('Failed to fetch recipe gallery');
   return res.json();
 }

@@ -2,10 +2,11 @@
 Model discovery and inspection API routes for PruneQuest Studio.
 """
 
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from fastapi import APIRouter
 from prunequest.models.discovery import ModelInspector, CapabilityLevel
 from prunequest.orchestrator.model_size import count_model_parameters
+from prunequest.orchestrator.recipes import list_recipes
 from prunequest.orchestrator.strategy import StrategyResolver
 from prunequest.studio.schemas import ModelInspectRequest, ModelInspectResponse
 
@@ -59,6 +60,15 @@ POPULAR_MODELS: List[Dict[str, Any]] = [
 def get_popular_models():
     """Returns curated list of popular verified models."""
     return POPULAR_MODELS
+
+
+@router.get("/recipes")
+def get_recipes(
+    family: Optional[str] = None,
+    max_vram_gb: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """Returns curated ready-to-run optimization recipes."""
+    return [r.to_dict() for r in list_recipes(family=family, max_vram_gb=max_vram_gb)]
 
 
 @router.get("/strategy-support")
