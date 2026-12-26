@@ -62,7 +62,8 @@ def clean_math_answer(raw_str: str) -> str:
     """
     if not raw_str:
         return ""
-    s = raw_str.strip().strip("$")
+    # Models often escape currency as "\$18"; drop the backslash with the sign.
+    s = raw_str.strip().replace("\\$", "$").strip("$")
     # Remove text wrappers like \text{...}, \mathrm{...}, \mathbf{...}
     s = re.sub(r"\\(?:text|mathrm|mathbf)\{([^}]*)\}", r"\1", s)
     s = s.replace("$", "").replace("%", "").replace(",", "")
@@ -173,7 +174,7 @@ def verify_gsm8k_answer(prediction_text: str, gold_str: str) -> Tuple[bool, str,
         return cleaned.lower() == gold_cleaned.lower(), extracted, gold_cleaned
 
     # Check explicit prose declarations when there is no answer delimiter.
-    ans_expr = r"([\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\$?-?\d+/\d+|\\frac\{[^}]+\}\{[^}]+\})"
+    ans_expr = r"(\\?[\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\\?\$?-?\d+/\d+|\\frac\{[^}]+\}\{[^}]+\})"
     patterns = [
         rf"(?:the\s+answer\s+is|final\s+answer\s+is|total\s+is|result\s+is)[\s:]*{ans_expr}",
         rf"(?:equals|equal\s+to)[\s:]*{ans_expr}\s*\.?\s*$",
