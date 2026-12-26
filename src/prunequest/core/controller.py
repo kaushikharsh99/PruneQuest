@@ -86,8 +86,11 @@ class SearchController:
         # Multi-benchmark constraints
         self.constraints: ConstraintSuite = constraints or ConstraintSuite()
         self._default_constraints = not self.constraints.constraints
-        if self._default_constraints:
-            for b_name, benchmark in self.benchmarks.items():
+        self._default_constraint_names = set(self.benchmarks) if self._default_constraints else (
+            (set(self.constraints.guardrails) & self.benchmarks.keys()) - self.constraints.constraints.keys()
+        )
+        for b_name, benchmark in self.benchmarks.items():
+            if b_name in self._default_constraint_names:
                 self.constraints.add_constraint(
                     b_name,
                     MetricSpec(
@@ -102,10 +105,11 @@ class SearchController:
         self.baseline_params: Optional[int] = None
         self.accepted_checkpoints: List[Dict[str, Any]] = []
         self._restored_from_tracker: bool = False
+        self._calibration_baseline_context: Optional[tuple[str, Optional[int]]] = None
 
     def _sync_metric(self, name: str, benchmark: BaseBenchmark) -> None:
         # LM Eval resolves its metric only after evaluation. Keep explicit constraints intact.
-        if self._default_constraints:
+        if name in self._default_constraint_names:
             spec = self.constraints.constraints[name]
             spec.name = benchmark.metric_name
             spec.higher_is_better = benchmark.metric_direction != "lower"
@@ -146,6 +150,8 @@ class SearchController:
             and len(self.benchmarks) == 1
             and cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy")) is not None
         ):
+            if self.constraints.requires_calibration:
+                raise BenchmarkError("Scalar cached baselines are unsupported with calibration guardrails; start a fresh run.")
             b_name = next(iter(self.benchmarks))
             cached_acc = float(cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy")))
             cached_params = int(cached_baseline.get("original_parameters", 0))
@@ -194,6 +200,7 @@ class SearchController:
         self.baseline_params = meta.total_params
 
         eval_samples = max_samples if max_samples is not None else self._get_split_samples(eval_split)
+        self._calibration_baseline_context = (eval_split, eval_samples)
 
         combined_scores = []
         for b_name, benchmark in self.benchmarks.items():
@@ -298,6 +305,13 @@ class SearchController:
                     accuracy=self.baseline_accuracy or 1.0,
                 )
 
+        missing_calibration = self.constraints.missing_calibration_baselines(self.baselines)
+        if missing_calibration:
+            raise BenchmarkError(
+                "Missing or invalid calibration baseline metrics: " + ", ".join(missing_calibration)
+                + ". Start a fresh run with a probability-aware benchmark; scalar caches/resume are unsupported."
+            )
+
         accepted_pruning_count = len([c for c in self.accepted_checkpoints if c.get("iteration_id") != "baseline"])
         iteration = accepted_pruning_count
         search_start_time = time.time()
@@ -305,6 +319,10 @@ class SearchController:
 
         val_split = self.config.benchmark.split
         val_samples = self._get_split_samples(val_split)
+        if self.constraints.requires_calibration and self._calibration_baseline_context != (
+            val_split, val_samples
+        ):
+            raise BenchmarkError("Calibration baseline and candidate must use the same acceptance split and sample limit.")
 
         primary_bench = list(self.benchmarks.values())[0]
         if self._restored_from_tracker and not primary_bench.data_splits:
@@ -471,7 +489,10 @@ class SearchController:
             remaining_layers = len(self.adapter.get_layers())
             iter_id = f"iter_{iteration}_{best_candidate.candidate_id}"
             parent_id = "baseline" if iteration == 1 else f"iter_{iteration-1}"
-            if primary_bench.name in details:
+            if details.get(primary_bench.name, {}).get("retention_pct") is not None and (
+                self.constraints.constraints.get(primary_bench.name) is not None
+                and self.constraints.constraints[primary_bench.name].name not in {"ece", "brier"}
+            ):
                 retention_pct = details[primary_bench.name]["retention_pct"]
             else:
                 retention_pct = ScorerRegistry.compute_retention_pct(
@@ -770,6 +791,8 @@ class SearchController:
         Resume search from last accepted state, strictly preserving original baseline accuracy
         and parameter counts across all benchmarks.
         """
+        if self.constraints.requires_calibration:
+            raise BenchmarkError("Resuming scalar-only persisted baselines is unsupported with calibration guardrails.")
         baseline_record = self.tracker.get_baseline()
         if not baseline_record:
             raise BenchmarkError(f"Cannot resume from '{self.run_dir}': no baseline record found in tracker.")

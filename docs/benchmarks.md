@@ -69,3 +69,46 @@ Supported dataset sources and scorers are determined by the spec compiler and da
 ## Interpreting results
 
 Benchmark scores are estimates over sampled data and can vary with generation settings, prompt templates, and dataset revisions. A retention threshold is an optimization constraint, not a guarantee of generalization. Report sample counts and configuration with any result you publish.
+
+## Opt-in binary probability calibration (Python API)
+
+Custom probability-aware benchmarks can populate `EvaluationResult.metrics` with
+`ece` and `brier` for a specified binary event. For example, a benchmark that
+actually estimates the probability of its predicted answer being correct can
+compute metrics from those probabilities and aligned 0/1 correctness outcomes:
+
+```python
+from prunequest.benchmarks.calibration import binary_calibration_metrics
+from prunequest.benchmarks.constraints import ConstraintSuite, MetricSpec
+
+metrics = binary_calibration_metrics([0.8, 0.2], [1, 0], n_bins=10)
+# Return EvaluationResult(..., metrics=metrics) from the benchmark.
+
+suite = ConstraintSuite()
+suite.add_guardrail("my_benchmark", MetricSpec(
+    name="ece", higher_is_better=False, absolute_tolerance=0.02, max_threshold=0.10,
+))
+suite.add_guardrail("my_benchmark", MetricSpec(
+    name="brier", higher_is_better=False, absolute_tolerance=0.01,
+))
+# Pass suite to SearchController(constraints=suite, ...).
+```
+
+ECE here is the sample-count-weighted absolute difference between mean
+probability and observed event frequency in equal-width bins, with 1 included
+in the final bin. Binary Brier is the mean squared probability error, not the
+sum over multiclass probabilities. The same event, probability definition,
+bin count and acceptance split must be used for baseline and candidate.
+Metrics must cover every evaluated row; unequal or empty evaluation counts are rejected.
+Empty, mismatched, nonfinite and out-of-range input is invalid.
+
+Guardrails are additional to the primary retention constraint. Explicit
+absolute tolerance replaces relative degradation and can allow a small
+positive error from a zero-error baseline; a configured maximum still applies.
+Missing/invalid calibration metrics reject the candidate (retention ratios are
+undefined when either calibration score is zero). Fresh baseline
+scores are required: scalar-only cached or resumed baselines cannot be used
+with calibration constraints. No probabilities are inferred from generation
+text, hard labels, or perplexity. Native probability extraction, CLI/Studio
+configuration, persisted calibration baselines, and FLAP/JIPO support are not
+included in this API.
