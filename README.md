@@ -17,6 +17,7 @@
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
   <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg" alt="PyTorch 2.0+"></a>
   <a href="https://github.com/EleutherAI/lm-evaluation-harness"><img src="https://img.shields.io/badge/LM--Eval-14k+_Tasks-green.svg" alt="LM-Eval 14k+ Tasks"></a>
+  <a href="https://colab.research.google.com/github/kaushikharsh99/PruneQuest/blob/main/notebooks/quickstart_prunequest.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
 </p>
 
 ```bash
