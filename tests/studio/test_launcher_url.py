@@ -94,3 +94,45 @@ def test_studio_reload_app_factory_uses_inherited_settings(monkeypatch, tmp_path
 
     assert result is create_app.return_value
     create_app.assert_called_once_with(static_dir=static_dir, allowed_hosts=allowed_hosts)
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("127.0.0.1", True),
+        ("localhost", True),
+        ("::1", True),
+        ("[::1]", True),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("192.168.1.50", False),
+    ],
+)
+def test_is_loopback_host(host, expected):
+    assert launcher.is_loopback_host(host) is expected
+
+
+def test_launch_studio_blocks_non_loopback_without_allow_remote(monkeypatch):
+    monkeypatch.setattr(launcher, "check_studio_dependencies", lambda: True)
+    monkeypatch.setattr(launcher.console, "print", Mock())
+    with pytest.raises(SystemExit) as exc:
+        launcher.launch_studio(host="0.0.0.0", port=8888, no_browser=True)
+    assert exc.value.code == 2
+
+
+def test_launch_studio_allows_non_loopback_with_allow_remote(monkeypatch):
+    import uvicorn
+
+    config = Mock()
+    print_mock = Mock()
+    monkeypatch.setattr(launcher, "check_studio_dependencies", lambda: True)
+    monkeypatch.setattr(launcher.console, "print", print_mock)
+    monkeypatch.setattr(server, "create_app", Mock())
+    monkeypatch.setattr(uvicorn, "Config", config)
+    monkeypatch.setattr(uvicorn, "Server", Mock())
+
+    launcher.launch_studio(host="0.0.0.0", port=8888, no_browser=True, allow_remote=True)
+
+    assert config.call_args.kwargs["host"] == "0.0.0.0"
+    assert config.call_args.kwargs["port"] == 8888
+    assert any("without authentication" in str(call.args[0]) for call in print_mock.call_args_list)

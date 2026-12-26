@@ -1200,14 +1200,40 @@ def full_sweep(
 
 @app.command("studio")
 def studio_command(
-    host: str = typer.Option("127.0.0.1", "--host", "-h", help="Host interface to bind"),
-    port: Optional[int] = typer.Option(None, "--port", "-p", help="Port number (defaults to 8765 or first free port)"),
-    no_browser: bool = typer.Option(False, "--no-browser", help="Do not open the browser automatically"),
+    host: str = typer.Option(
+        "127.0.0.1",
+        "--host",
+        "-H",
+        help="Host interface to bind (defaults to loopback 127.0.0.1)",
+    ),
+    port: Optional[int] = typer.Option(
+        None,
+        "--port",
+        "-p",
+        help="Port number (defaults to 8765 or first free port)",
+    ),
+    no_browser: bool = typer.Option(
+        False,
+        "--no-browser",
+        "-n",
+        help="Do not open the browser automatically",
+    ),
     reload: bool = typer.Option(False, "--reload", help="Enable auto-reload for local development"),
+    allow_remote: bool = typer.Option(
+        False,
+        "--allow-remote",
+        help="Confirm binding Studio to a non-loopback host (Studio has no built-in user authentication)",
+    ),
 ):
     """Launch PruneQuest Studio local web application."""
     from prunequest.studio import launch_studio
-    launch_studio(host=host, port=port, no_browser=no_browser, reload=reload)
+    launch_studio(
+        host=host,
+        port=port,
+        no_browser=no_browser,
+        reload=reload,
+        allow_remote=allow_remote,
+    )
 
 
 def main():

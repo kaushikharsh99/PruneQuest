@@ -171,12 +171,13 @@ def studio(
     port: Optional[int] = None,
     no_browser: bool = False,
     reload: bool = False,
+    allow_remote: bool = False,
 ):
     """
     Launches PruneQuest Studio local-first web application.
     """
     from prunequest.studio import launch_studio
-    launch_studio(host=host, port=port, no_browser=no_browser, reload=reload)
+    launch_studio(host=host, port=port, no_browser=no_browser, reload=reload, allow_remote=allow_remote)
 
 
 class PruneQuest:

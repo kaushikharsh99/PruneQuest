@@ -4,6 +4,7 @@ Handles dependency checking, port discovery, readiness polling,
 and automatic browser opening.
 """
 
+from ipaddress import ip_address
 import json
 import os
 import socket
@@ -72,16 +73,43 @@ def _create_reload_app():
     return create_app(static_dir=static_dir, allowed_hosts=allowed_hosts)
 
 
+def is_loopback_host(host: str) -> bool:
+    """Return True when host resolves strictly to a loopback interface."""
+    normalized = host.strip().lower().removeprefix("[").removesuffix("]")
+    if normalized == "localhost":
+        return True
+    try:
+        return ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
 def launch_studio(
     host: str = "127.0.0.1",
     port: Optional[int] = None,
     no_browser: bool = False,
     reload: bool = False,
     static_dir: Optional[str] = None,
+    allow_remote: bool = False,
 ):
     """
     Main entry point for 'prunequest studio' command.
     """
+    # 0. Guard non-loopback binds (Studio has no built-in user authentication)
+    if not is_loopback_host(host) and not allow_remote:
+        port_hint = f" -p {port}" if port is not None else ""
+        console.print(
+            Panel(
+                f"[bold yellow]Refusing to bind PruneQuest Studio to non-loopback host '{host}'.[/bold yellow]\n\n"
+                "PruneQuest Studio does not include user authentication. Exposing it on a LAN or "
+                "public interface allows anyone who can reach the port to inspect runs and launch jobs.\n\n"
+                f"To proceed intentionally, pass [bold]--allow-remote[/bold]:\n"
+                f"    [bold green]prunequest studio -H {host}{port_hint} --allow-remote[/bold green]",
+                border_style="yellow",
+            )
+        )
+        sys.exit(2)
+
     # 1. Dependency Check
     if not check_studio_dependencies():
         console.print(
@@ -130,6 +158,11 @@ def launch_studio(
 
     # 5. Start Uvicorn Server
     allowed_hosts = {host, "127.0.0.1", "localhost", "[::1]"}
+    if not is_loopback_host(host):
+        console.print(
+            f"[bold yellow]Warning:[/bold yellow] Studio is bound to non-loopback host "
+            f"[bold]{host}[/bold] without authentication. Only use on a trusted network."
+        )
     if reload:
         env_keys = (_RELOAD_STATIC_DIR_ENV, _RELOAD_ALLOWED_HOSTS_ENV)
         previous_env = {key: os.environ.get(key) for key in env_keys}
