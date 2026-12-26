@@ -245,6 +245,7 @@ Every Markdown document in this repository is indexed below:
 | [docs/workflows-and-internals.md](docs/workflows-and-internals.md) | AI Agents & Devs | Execution traces for Block, FLAP, JIPO, datasets, recovery, quantization, and runs |
 | [docs/studio-architecture.md](docs/studio-architecture.md) | AI Agents & Devs | Studio REST/SSE API table, job recovery, security middleware, frontend, and wheel build |
 | [docs/testing-and-ci.md](docs/testing-and-ci.md) | AI Agents & Devs | Test suites, Ruff config, offline fixture rules, and GitHub Actions matrix |
+| [docs/releasing.md](docs/releasing.md) | Maintainers | GitHub Releases and PyPI Trusted Publishing workflow |
 | [docs/migration-v0.2.md](docs/migration-v0.2.md) | Maintainers | Historical v0.2 evolution notes (not current specification) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contributors | Dev setup, Studio build, release wheel verification, and PR guidelines |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community | Participation and conduct guidelines |
