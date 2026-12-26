@@ -119,9 +119,12 @@ class ConstraintSuite:
 
     @staticmethod
     def _calibration_value(result: Optional[EvaluationResult], name: str) -> Optional[float]:
-        if result is None or name not in result.metrics:
+        metrics = getattr(result, "metrics", None) if result is not None else None
+        if not metrics or name not in metrics:
             return None
-        value = result.metrics[name]
+        value = metrics[name]
+        if isinstance(value, bool):
+            return None
         return float(value) if isinstance(value, Real) and math.isfinite(value) and 0 <= value <= 1 else None
 
     def _calibration_requirements(self) -> set[tuple[str, str]]:
@@ -142,15 +145,17 @@ class ConstraintSuite:
     @staticmethod
     def _check_metric(spec: MetricSpec, candidate: EvaluationResult, baseline: EvaluationResult) -> Dict[str, Any]:
         # Scalar accuracy is the historical primary-score alias, including perplexity.
-        named = spec.name in candidate.metrics or spec.name in baseline.metrics
+        cand_metrics = getattr(candidate, "metrics", None) or {}
+        base_metrics = getattr(baseline, "metrics", None) or {}
+        named = spec.name in cand_metrics or spec.name in base_metrics
         if spec.name in _CALIBRATION_METRICS:
             cand = ConstraintSuite._calibration_value(candidate, spec.name)
             base = ConstraintSuite._calibration_value(baseline, spec.name)
         elif named:
-            cand = candidate.metrics.get(spec.name)
-            base = baseline.metrics.get(spec.name)
-            cand = float(cand) if isinstance(cand, Real) else None
-            base = float(base) if isinstance(base, Real) else None
+            cand = cand_metrics.get(spec.name)
+            base = base_metrics.get(spec.name)
+            cand = float(cand) if isinstance(cand, Real) and not isinstance(cand, bool) else None
+            base = float(base) if isinstance(base, Real) and not isinstance(base, bool) else None
         else:
             cand, base = candidate.accuracy, baseline.accuracy
         if spec.name in _CALIBRATION_METRICS:
