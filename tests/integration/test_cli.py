@@ -390,7 +390,10 @@ def test_cli_studio_help():
 
 
 def test_cli_studio_short_flags_forward_options():
-    with patch("prunequest.studio.launch_studio") as mock_launch:
+    import importlib
+
+    studio_pkg = importlib.import_module("prunequest.studio")
+    with patch.object(studio_pkg, "launch_studio") as mock_launch:
         result = runner.invoke(app, ["studio", "-H", "0.0.0.0", "-p", "8888", "-n", "--allow-remote"])
     assert result.exit_code == 0, result.output
     mock_launch.assert_called_once_with(
