@@ -390,10 +390,13 @@ def test_cli_studio_help():
 
 
 def test_cli_studio_short_flags_forward_options():
-    import importlib
+    import sys
+    import types
+    from unittest.mock import MagicMock
 
-    studio_pkg = importlib.import_module("prunequest.studio")
-    with patch.object(studio_pkg, "launch_studio") as mock_launch:
+    mock_launch = MagicMock()
+    fake_studio = types.SimpleNamespace(launch_studio=mock_launch)
+    with patch.dict(sys.modules, {"prunequest.studio": fake_studio}):
         result = runner.invoke(app, ["studio", "-H", "0.0.0.0", "-p", "8888", "-n", "--allow-remote"])
     assert result.exit_code == 0, result.output
     mock_launch.assert_called_once_with(
