@@ -10,6 +10,7 @@ Use this page to find the documentation that matches your task. The repository r
 | [Workflows & Internals](workflows-and-internals.md) | AI agents and contributors | End-to-end execution traces for Block, FLAP, JIPO, datasets, recovery, quantization, and run persistence. |
 | [Studio Architecture](studio-architecture.md) | AI agents and contributors | FastAPI routes, SSE/job lifecycle, security controls, React frontend, and wheel packaging. |
 | [Testing & CI](testing-and-ci.md) | AI agents and contributors | Test suite map, GitHub Actions jobs, Ruff rules, and offline testing conventions. |
+| [Releasing](releasing.md) | Maintainers | Version guard, GitHub Releases, and PyPI Trusted Publishing runbook. |
 | [Compatibility](compatibility.md) | Users and contributors | Current model support and how to interpret capability claims. |
 | [Benchmarks](benchmarks.md) | Users and contributors | Evaluation sources, splits, custom specs, and result interpretation. |
 | [Pruning](pruning.md) | Users and contributors | Structural pruning methods and correctness constraints. |
