@@ -19,6 +19,7 @@ import {
   deleteRun,
 } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { ExportAndTestPanel } from '../components/ExportAndTestPanel';
 
 const ReportMarkdown = React.lazy(() => import('../components/ReportMarkdown'));
 
@@ -393,6 +394,11 @@ model = AutoModelForCausalLM.from_pretrained(
         </div>
       ) : (
         <p className="text-sm text-stone-600">No best checkpoint is available for this run.</p>
+      )}
+
+      {/* Quantized Export (GGUF / BnB / GPTQ / AWQ) & Prompt Smoke Test */}
+      {bestCheckpointPath && (
+        <ExportAndTestPanel runId={runId} modelId={details.model_id} />
       )}
 
       {/* Pareto Frontier Checkpoints (#81) */}

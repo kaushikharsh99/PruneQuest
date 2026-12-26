@@ -208,3 +208,84 @@ export interface OptimizationEventPayload {
   timestamp: string;
   payload: Record<string, any>;
 }
+
+export type QuantExportMethodId = 'gguf' | 'bnb-4bit' | 'bnb-8bit' | 'gptq' | 'awq';
+
+export interface ExportMethodInfo {
+  id: QuantExportMethodId;
+  label: string;
+  available: boolean;
+  requirement_hint: string;
+  default_bits?: number | null;
+  needs_calibration: boolean;
+  supports_gguf_outtype: boolean;
+}
+
+export interface ExistingExportArtifact {
+  method: string;
+  bits?: number | null;
+  group_size?: number;
+  compute_dtype?: string | null;
+  gguf_outtype?: string | null;
+  source_checkpoint?: string;
+  output_path: string;
+  smoke_passed: boolean;
+  smoke_message?: string;
+  snippets?: Record<string, string>;
+}
+
+export interface ExportOptionsResponse {
+  run_id: string;
+  model_id?: string | null;
+  best_checkpoint?: string | null;
+  checkpoint_available: boolean;
+  methods: ExportMethodInfo[];
+  gguf_outtypes: string[];
+  existing_exports: ExistingExportArtifact[];
+  checkpoint_snippets: Record<string, string>;
+}
+
+export interface QuantizeExportRequest {
+  method: QuantExportMethodId;
+  bits?: number;
+  group_size?: number;
+  compute_dtype?: 'bfloat16' | 'float16' | 'float32';
+  gguf_outtype?: string;
+  calibration_dataset?: string;
+  device?: string;
+  verify_smoke?: boolean;
+}
+
+export interface QuantizeExportResponse {
+  run_id: string;
+  method: string;
+  output_path: string;
+  metadata_path: string;
+  smoke_passed: boolean;
+  smoke_message: string;
+  snippets: Record<string, string>;
+}
+
+export interface PromptTestRequest {
+  prompt: string;
+  max_new_tokens?: number;
+  temperature?: number;
+  include_baseline?: boolean;
+  device?: string;
+}
+
+export interface PromptTestResult {
+  model_ref: string;
+  output_text: string;
+  latency_ms: number;
+  tokens_generated: number;
+  tokens_per_sec: number;
+  error?: string | null;
+}
+
+export interface PromptTestResponse {
+  run_id: string;
+  prompt: string;
+  pruned: PromptTestResult;
+  baseline?: PromptTestResult | null;
+}

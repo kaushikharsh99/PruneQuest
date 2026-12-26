@@ -13,6 +13,11 @@ import {
   RunDetailItem,
   RunArtifactsResponse,
   FrontierCheckpoint,
+  ExportOptionsResponse,
+  QuantizeExportRequest,
+  QuantizeExportResponse,
+  PromptTestRequest,
+  PromptTestResponse,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -214,6 +219,47 @@ export async function exportFrontierCheckpoint(runId: string, iterationId: strin
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Failed to export frontier checkpoint');
+  }
+  return res.json();
+}
+
+export async function fetchExportOptions(runId: string, signal?: AbortSignal): Promise<ExportOptionsResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/export/options`, { signal });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to load export options');
+  }
+  return res.json();
+}
+
+export async function exportQuantizedCheckpoint(
+  runId: string,
+  payload: QuantizeExportRequest
+): Promise<QuantizeExportResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/export/quantize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Quantized export failed');
+  }
+  return res.json();
+}
+
+export async function runPromptTest(
+  runId: string,
+  payload: PromptTestRequest
+): Promise<PromptTestResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/prompt-test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Prompt smoke test failed');
   }
   return res.json();
 }
