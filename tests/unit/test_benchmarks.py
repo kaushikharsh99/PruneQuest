@@ -48,6 +48,24 @@ def test_clean_math_answer():
     assert clean_math_answer("12.5 kg") == "12.5"
     assert clean_math_answer(r"\text{10 dollars}") == "10"
     assert clean_math_answer("-15.0") == "-15.0"
+    assert clean_math_answer(r"\$1,250") == "1250"
+
+
+@pytest.mark.parametrize("use_math_verify", [True, False])
+@pytest.mark.parametrize(
+    "prediction",
+    [
+        r"The answer is \$18.",
+        r"Final answer is \$1,800",
+        r"#### \$1800",
+        r"\boxed{\$1800}",
+    ],
+)
+def test_verify_accepts_escaped_dollar_sign(prediction, use_math_verify):
+    gold = "1800" if "1800" in prediction or "1,800" in prediction else "18"
+    with patch("prunequest.benchmarks.scoring.HAS_MATH_VERIFY", use_math_verify):
+        corr, _, _ = verify_gsm8k_answer(prediction, f"#### {gold}")
+    assert corr is True
 
 
 def test_parse_numeric_value():
