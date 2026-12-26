@@ -26,6 +26,8 @@ class EvaluationResult:
     total_time_sec: float = 0.0
     tokens_per_sec: float = 0.0
     peak_vram_gb: float = 0.0
+    # Optional additional scores, separate from the legacy primary score.
+    metrics: Dict[str, float] = field(default_factory=dict)
 
 
 class BaseBenchmark(ABC):
