@@ -1,6 +1,7 @@
 """Standalone recovery CLI coverage without pretrained weights or network access."""
 
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -131,15 +132,21 @@ def saved_run(harness, tmp_path, score=0.8, benchmark="gsm8k"):
     return run_dir
 
 
+def _strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 def test_recover_help():
-    result = runner.invoke(app, ["recover", "--help"], env={"COLUMNS": "220"})
+    result = runner.invoke(app, ["recover", "--help"], env={"COLUMNS": "220", "NO_COLOR": "1"})
     assert result.exit_code == 0
+    stdout = _strip_ansi(result.stdout)
     for option in (
         "checkpoint", "output", "teacher", "dataset", "benchmark", "method", "steps", "lr",
         "lora-r", "lora-alpha", "device", "distill-temperature", "eval-retention",
     ):
-        assert f"--{option}" in result.stdout
-    assert "recover" in runner.invoke(app, ["--help"]).stdout
+        assert f"--{option}" in stdout
+    root_help = runner.invoke(app, ["--help"], env={"COLUMNS": "220", "NO_COLOR": "1"})
+    assert "recover" in _strip_ansi(root_help.stdout)
 
 
 def test_lora_options_export_and_source_provenance(harness):
