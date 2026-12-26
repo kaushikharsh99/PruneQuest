@@ -140,3 +140,70 @@ class JobStatusResponse(BaseModel):
     progress: Dict[str, Any] = Field(default_factory=dict)
     result: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
+
+
+class ExportMethodInfo(BaseModel):
+    id: Literal["gguf", "bnb-4bit", "bnb-8bit", "gptq", "awq"]
+    label: str
+    available: bool
+    requirement_hint: str
+    default_bits: Optional[int] = None
+    needs_calibration: bool = False
+    supports_gguf_outtype: bool = False
+
+
+class ExportOptionsResponse(BaseModel):
+    run_id: str
+    model_id: Optional[str] = None
+    best_checkpoint: Optional[str] = None
+    checkpoint_available: bool
+    methods: List[ExportMethodInfo] = Field(default_factory=list)
+    gguf_outtypes: List[str] = Field(default_factory=list)
+    existing_exports: List[Dict[str, Any]] = Field(default_factory=list)
+    checkpoint_snippets: Dict[str, str] = Field(default_factory=dict)
+
+
+class QuantizeExportRequest(BaseModel):
+    method: Literal["bnb-4bit", "bnb-8bit", "gptq", "awq", "gguf"]
+    bits: int = Field(default=4, ge=4, le=8)
+    group_size: int = Field(default=128, gt=0)
+    compute_dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
+    gguf_outtype: str = "q8_0"
+    calibration_dataset: Optional[str] = None
+    checkpoint_path: Optional[str] = None
+    device: str = "auto"
+    verify_smoke: bool = True
+
+
+class QuantizeExportResponse(BaseModel):
+    run_id: str
+    method: str
+    output_path: str
+    metadata_path: str
+    smoke_passed: bool
+    smoke_message: str
+    snippets: Dict[str, str] = Field(default_factory=dict)
+
+
+class PromptTestRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=4000)
+    max_new_tokens: int = Field(default=64, ge=1, le=512)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    include_baseline: bool = True
+    device: str = "auto"
+
+
+class PromptTestResult(BaseModel):
+    model_ref: str
+    output_text: str
+    latency_ms: float
+    tokens_generated: int
+    tokens_per_sec: float
+    error: Optional[str] = None
+
+
+class PromptTestResponse(BaseModel):
+    run_id: str
+    prompt: str
+    pruned: PromptTestResult
+    baseline: Optional[PromptTestResult] = None
