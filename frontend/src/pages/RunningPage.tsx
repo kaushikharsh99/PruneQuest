@@ -14,6 +14,7 @@ import {
 import { RunDetailItem, OptimizationEventPayload } from '../types';
 import { fetchRunDetails, cancelRun } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { ZeroBaselineBanner } from '../components/ZeroBaselineBanner';
 
 interface RunningPageProps {
   runId: string;
@@ -164,10 +165,24 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
         : undefined);
   const lastEvent = events[events.length - 1];
   const detailRetention = runDetails?.accuracy_retention_pct;
+  const baselineEvent = [...events].reverse().find(
+    (ev) => (ev.event_type || ev.category || '').toLowerCase() === 'baseline_completed'
+  );
+  const zeroBaseline =
+    Boolean(baselineEvent?.payload?.zero_baseline) ||
+    (baselineEvent !== undefined && Number(baselineEvent?.payload?.accuracy ?? 0) <= 0) ||
+    Boolean(
+      runDetails &&
+        runDetails.original_parameters > 0 &&
+        runDetails.baseline_accuracy <= 0 &&
+        isTerminal
+    );
   const measuredRetention =
-    detailRetention !== undefined && detailRetention !== null && (isTerminal || detailRetention > 0)
-      ? detailRetention
-      : (liveRetention ?? detailRetention ?? 100.0);
+    zeroBaseline
+      ? 0
+      : detailRetention !== undefined && detailRetention !== null && (isTerminal || detailRetention > 0)
+        ? detailRetention
+        : (liveRetention ?? detailRetention ?? 100.0);
   const currentParams =
     runDetails?.final_parameters ||
     lastEvent?.payload?.current_params ||
@@ -264,6 +279,7 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
       </div>
 
       {/* KPI Cards Grid */}
+      {zeroBaseline && <ZeroBaselineBanner benchmark={runDetails?.benchmark} />}
       {cancelError && (
         <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
           <span>{cancelError}</span>
@@ -288,7 +304,7 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
             <ShieldCheck className="w-4 h-4 text-sage-600" />
           </div>
           <div className="text-2xl font-extrabold text-stone-900">
-            {measuredRetention > 0 ? `${measuredRetention.toFixed(1)}%` : '—'}
+            {zeroBaseline ? 'N/A' : measuredRetention > 0 ? `${measuredRetention.toFixed(1)}%` : '—'}
           </div>
           <p className="text-[11px] text-stone-500 mt-1">
             Target: ≥ {runDetails?.retention_target_pct ?? 99.0}%

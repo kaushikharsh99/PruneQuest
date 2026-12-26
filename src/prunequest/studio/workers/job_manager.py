@@ -355,6 +355,7 @@ class JobManager:
                 metric=params.get("metric"),
                 calibration_dataset=params.get("calibration_dataset"),
                 benchmark_constraints=params.get("benchmark_constraints"),
+                allow_zero_baseline=bool(params.get("allow_zero_baseline", False)),
                 no_progress=True,
                 on_progress=_on_event,
                 cancel_check=job.is_cancelled,

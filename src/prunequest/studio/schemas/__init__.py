@@ -119,6 +119,7 @@ class StartOptimizationRequest(BaseModel):
     split: Optional[str] = None
     model_revision: Optional[str] = None
     benchmark_constraints: Optional[List[BenchmarkConstraintItem]] = None
+    allow_zero_baseline: bool = False
 
 
 class StartOptimizationResponse(BaseModel):
