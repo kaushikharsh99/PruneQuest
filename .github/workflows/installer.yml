@@ -1,0 +1,56 @@
+name: Installer smoke tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/install*.sh'
+      - 'scripts/install*.ps1'
+      - '.github/workflows/installer.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/install*.sh'
+      - 'scripts/install*.ps1'
+      - '.github/workflows/installer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  posix-installer:
+    name: POSIX installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax check and dry-run install.sh
+        run: |
+          bash -n scripts/install.sh
+          bash -n scripts/install_studio.sh
+          bash scripts/install.sh --dry-run
+          bash scripts/install.sh --dry-run --cpu --with-eval --version v0.3.0
+          bash scripts/install.sh --dry-run --source pypi --version v0.3.0
+          bash scripts/install.sh --dry-run --uninstall
+
+  windows-installer:
+    name: Windows installer (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse check and dry-run install.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { throw ($errors | Out-String) }
+          [System.Management.Automation.Language.Parser]::ParseFile("scripts/install_studio.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { throw ($errors | Out-String) }
+          & ./scripts/install.ps1 -DryRun
+          & ./scripts/install.ps1 -DryRun -Cpu -WithEval -Version v0.3.0
+          & ./scripts/install.ps1 -DryRun -Source pypi -Version v0.3.0
+          & ./scripts/install.ps1 -DryRun -Uninstall
