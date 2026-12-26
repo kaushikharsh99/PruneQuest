@@ -477,6 +477,11 @@ def optimize_cmd(
     holdout_split: str = typer.Option("test", "--holdout-split", help="Split name to evaluate on the holdout dataset"),
     perf_benchmark: bool = typer.Option(False, "--perf-benchmark", help="Benchmark prefill/decode inference speed before and after pruning"),
     cache_baseline: bool = typer.Option(False, "--cache-baseline", help="Enable baseline evaluation cache across runs"),
+    allow_zero_baseline: bool = typer.Option(
+        False,
+        "--allow-zero-baseline",
+        help="Continue pruning even if the unpruned baseline scores 0.0% (not recommended)",
+    ),
     retain: float = typer.Option(0.99, "--retain", "-r", help="Target minimum accuracy retention (e.g. 0.99 for 99%)"),
     preset: str = typer.Option("balanced", "--preset", "-p", help="Optimization budget preset: quick | balanced | thorough"),
     strategy: str = typer.Option("auto", "--strategy", "-s", help="Pruning strategy: auto | joint | flap | block"),
@@ -535,6 +540,7 @@ def optimize_cmd(
             holdout_split=holdout_split,
             perf_benchmark=perf_benchmark,
             cache_baseline=cache_baseline,
+            allow_zero_baseline=allow_zero_baseline,
         )
         if res.status == "failed":
             raise typer.Exit(1)

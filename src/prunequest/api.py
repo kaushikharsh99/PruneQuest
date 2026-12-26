@@ -55,6 +55,7 @@ def optimize(
     target_column: Optional[str] = None,
     metric: Optional[str] = None,
     calibration_dataset: Optional[str] = None,
+    allow_zero_baseline: bool = False,
 ) -> OptimizationResult:
     """
     Universal one-command Python interface for LLM pruning.
@@ -93,6 +94,7 @@ def optimize(
         target_column=target_column,
         metric=metric,
         calibration_dataset=calibration_dataset,
+        allow_zero_baseline=allow_zero_baseline,
     )
 
 

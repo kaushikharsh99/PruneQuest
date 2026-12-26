@@ -20,6 +20,7 @@ import {
 } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { ExportAndTestPanel } from '../components/ExportAndTestPanel';
+import { ZeroBaselineBanner } from '../components/ZeroBaselineBanner';
 
 const ReportMarkdown = React.lazy(() => import('../components/ReportMarkdown'));
 
@@ -213,6 +214,8 @@ model = AutoModelForCausalLM.from_pretrained(
     );
   }
 
+  const zeroBaseline = details.original_parameters > 0 && details.baseline_accuracy <= 0;
+
   return (
     <div className="max-w-5xl mx-auto space-y-8">
       {actionError && (
@@ -319,10 +322,12 @@ model = AutoModelForCausalLM.from_pretrained(
               Accuracy Retention
             </span>
             <div className="text-2xl font-extrabold text-stone-900 mt-0.5">
-              {details.accuracy_retention_pct.toFixed(1)}%
+              {zeroBaseline ? 'N/A' : `${details.accuracy_retention_pct.toFixed(1)}%`}
             </div>
             <p className="text-[11px] text-stone-500 mt-1">
-              Target: ≥ {details.retention_target_pct.toFixed(1)}%
+              {zeroBaseline
+                ? 'Baseline: 0.0% (undefined)'
+                : `Target: ≥ ${details.retention_target_pct.toFixed(1)}%`}
             </p>
           </div>
 
@@ -351,6 +356,8 @@ model = AutoModelForCausalLM.from_pretrained(
           </div>
         </div>
       </div>
+
+      {zeroBaseline && <ZeroBaselineBanner benchmark={details.benchmark} />}
 
       {/* Deployment & Checkpoint Card */}
       {bestCheckpointPath ? (

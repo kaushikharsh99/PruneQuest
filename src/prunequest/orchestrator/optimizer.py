@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from prunequest.exceptions import BenchmarkError
 from prunequest.orchestrator.strategy import PruningStrategy
 from prunequest.orchestrator.presets import OptimizationPreset, get_preset_config
 from prunequest.orchestrator.config_builder import AutoConfigBuilder
@@ -77,6 +78,26 @@ class UnifiedOptimizer:
     Shared by both the CLI and Python API.
     """
 
+    @staticmethod
+    def _zero_baseline_message(benchmark: Optional[str], accuracy: float) -> str:
+        target = benchmark or "the selected benchmark"
+        return (
+            f"Unpruned baseline scored {accuracy * 100:.1f}% on '{target}'. "
+            "Accuracy retention ratios are undefined at a 0.0% baseline and candidate pruning "
+            "could silently accept degraded models. Check your benchmark/dataset columns, prompt "
+            "format, and scorer, or pass --allow-zero-baseline to override."
+        )
+
+    @classmethod
+    def _guard_zero_baseline(
+        cls,
+        accuracy: float,
+        benchmark: Optional[str],
+        allow_zero_baseline: bool,
+    ) -> None:
+        if (not math.isfinite(accuracy) or accuracy <= 0.0) and not allow_zero_baseline:
+            raise BenchmarkError(cls._zero_baseline_message(benchmark, 0.0 if not math.isfinite(accuracy) else accuracy))
+
     @classmethod
     def optimize(
         cls,
@@ -113,6 +134,7 @@ class UnifiedOptimizer:
         perf_benchmark: bool = False,
         cache_baseline: bool = False,
         benchmark_constraints: Optional[List[Dict[str, Any]]] = None,
+        allow_zero_baseline: bool = False,
     ) -> OptimizationResult:
         console = console or Console()
         start_time = time.time()
@@ -402,11 +424,17 @@ class UnifiedOptimizer:
                     )
                     event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
                     baseline_rec = optimizer.run_baseline(cached_baseline=cached_baseline)
-                    event_bus.emit(
-                        EventCategory.BASELINE_COMPLETED,
-                        EventPhase.BASELINE,
-                        {"accuracy": optimizer.baseline_accuracy, "total_params": optimizer.baseline_params},
-                    )
+                    measured_base = float(optimizer.baseline_accuracy or 0.0)
+                    zero_baseline = not math.isfinite(measured_base) or measured_base <= 0.0
+                    base_payload: Dict[str, Any] = {
+                        "accuracy": measured_base,
+                        "total_params": optimizer.baseline_params,
+                        "zero_baseline": zero_baseline,
+                    }
+                    if zero_baseline:
+                        base_payload["warning"] = cls._zero_baseline_message(benchmark, measured_base)
+                    event_bus.emit(EventCategory.BASELINE_COMPLETED, EventPhase.BASELINE, base_payload)
+                    cls._guard_zero_baseline(measured_base, benchmark, allow_zero_baseline)
                     event_bus.emit(EventCategory.PROFILING_COMPLETED, EventPhase.PROFILING)
 
                     # Search
@@ -430,11 +458,17 @@ class UnifiedOptimizer:
                     )
                     event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
                     baseline_rec = optimizer.establish_baseline(cached_baseline=cached_baseline)
-                    event_bus.emit(
-                        EventCategory.BASELINE_COMPLETED,
-                        EventPhase.BASELINE,
-                        {"accuracy": optimizer.baseline_accuracy, "total_params": optimizer.baseline_params},
-                    )
+                    measured_base = float(optimizer.baseline_accuracy or 0.0)
+                    zero_baseline = not math.isfinite(measured_base) or measured_base <= 0.0
+                    base_payload = {
+                        "accuracy": measured_base,
+                        "total_params": optimizer.baseline_params,
+                        "zero_baseline": zero_baseline,
+                    }
+                    if zero_baseline:
+                        base_payload["warning"] = cls._zero_baseline_message(benchmark, measured_base)
+                    event_bus.emit(EventCategory.BASELINE_COMPLETED, EventPhase.BASELINE, base_payload)
+                    cls._guard_zero_baseline(measured_base, benchmark, allow_zero_baseline)
                     event_bus.emit(EventCategory.PROFILING_COMPLETED, EventPhase.PROFILING)
 
                     raw_res = optimizer.optimize(resume=resume)
@@ -470,14 +504,17 @@ class UnifiedOptimizer:
                     baseline = controller.tracker.get_baseline() if resume_run_id is not None else None
                     if baseline is None and controller.baseline_accuracy is None:
                         baseline_rec = controller.run_baseline(cached_baseline=cached_baseline)
-                    event_bus.emit(
-                        EventCategory.BASELINE_COMPLETED,
-                        EventPhase.BASELINE,
-                        {
-                            "accuracy": baseline["accuracy"] if baseline else controller.baseline_accuracy or 0.0,
-                            "total_params": baseline["params_after"] if baseline else controller.baseline_params or 0,
-                        },
-                    )
+                    measured_base = float(baseline["accuracy"] if baseline else controller.baseline_accuracy or 0.0)
+                    zero_baseline = not math.isfinite(measured_base) or measured_base <= 0.0
+                    base_payload = {
+                        "accuracy": measured_base,
+                        "total_params": baseline["params_after"] if baseline else controller.baseline_params or 0,
+                        "zero_baseline": zero_baseline,
+                    }
+                    if zero_baseline:
+                        base_payload["warning"] = cls._zero_baseline_message(benchmark, measured_base)
+                    event_bus.emit(EventCategory.BASELINE_COMPLETED, EventPhase.BASELINE, base_payload)
+                    cls._guard_zero_baseline(measured_base, benchmark, allow_zero_baseline)
                     event_bus.emit(EventCategory.PROFILING_COMPLETED, EventPhase.PROFILING)
                     if baseline is not None:
                         raw_res = controller.resume(progress_callback=progress_callback)
@@ -718,7 +755,7 @@ class UnifiedOptimizer:
             # Step 5: Save manifest.json (Schema v2) and results.json
             params_pruned = max(0, int(orig_params - final_params))
             comp_ratio = round(final_params / orig_params, 4) if orig_params > 0 else 1.0
-            acc_retention = round(final_acc / base_acc, 4) if base_acc > 0 else 1.0
+            acc_retention = round(final_acc / base_acc, 4) if base_acc > 0 else 0.0
             elapsed_sec = round(time.time() - start_time, 2)
             run_status = "interrupted" if interrupted else raw_res.get("status", "completed")
 
@@ -736,6 +773,7 @@ class UnifiedOptimizer:
                 "parameters_pruned_pct": round((params_pruned / orig_params) * 100, 2) if orig_params > 0 else 0.0,
                 "baseline_accuracy": base_acc,
                 "final_accuracy": final_acc,
+                "zero_baseline": (not math.isfinite(float(base_acc)) or float(base_acc) <= 0.0),
                 "accuracy_retention_pct": round(acc_retention * 100, 2),
                 "retention_target_pct": round(retain * 100, 2),
                 "best_checkpoint": canonical_best,
