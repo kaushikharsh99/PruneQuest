@@ -376,13 +376,30 @@ def test_cli_optimize_with_custom_dataset():
 
 
 def test_cli_studio_help():
-    result = runner.invoke(app, ["studio", "--help"])
+    result = runner.invoke(app, ["studio", "--help"], env={"COLUMNS": "220", "NO_COLOR": "1"})
     assert result.exit_code == 0
     clean_stdout = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", result.stdout)
     assert "Launch PruneQuest Studio" in clean_stdout
-    assert "host" in clean_stdout
-    assert "port" in clean_stdout
-    assert "no-browser" in clean_stdout
+    assert "--host" in clean_stdout
+    assert "-H" in clean_stdout
+    assert "--port" in clean_stdout
+    assert "-p" in clean_stdout
+    assert "--no-browser" in clean_stdout
+    assert "-n" in clean_stdout
+    assert "--allow-remote" in clean_stdout
+
+
+def test_cli_studio_short_flags_forward_options():
+    with patch("prunequest.studio.launch_studio") as mock_launch:
+        result = runner.invoke(app, ["studio", "-H", "0.0.0.0", "-p", "8888", "-n", "--allow-remote"])
+    assert result.exit_code == 0, result.output
+    mock_launch.assert_called_once_with(
+        host="0.0.0.0",
+        port=8888,
+        no_browser=True,
+        reload=False,
+        allow_remote=True,
+    )
 
 
 def test_cli_resume_forwards_run_id_and_resolved_config():
