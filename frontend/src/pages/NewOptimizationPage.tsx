@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { DatasetPreview } from '../components/DatasetPreview';
+import { RecipeGallery } from '../components/RecipeGallery';
 import {
   Sparkles,
   ChevronDown,
@@ -13,11 +14,13 @@ import {
   BenchmarkInfo,
   ModelInspectResult,
   PreflightResponse,
+  PruningRecipe,
   StartOptimizationRequest,
 } from '../types';
 import {
   fetchBenchmarks,
   fetchPopularModels,
+  fetchRecipes,
   fetchStrategySupport,
   inspectModel,
   runPreflight,
@@ -61,6 +64,8 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const [benchmarks, setBenchmarks] = useState<BenchmarkInfo[]>([]);
   const [strategySupport, setStrategySupport] = useState<Record<string, string[]>>({});
   const [popularModels, setPopularModels] = useState<any[]>([]);
+  const [recipes, setRecipes] = useState<PruningRecipe[]>([]);
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
   const [inspectingModel, setInspectingModel] = useState<boolean>(false);
   const [modelReport, setModelReport] = useState<ModelInspectResult | null>(null);
 
@@ -76,7 +81,20 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     fetchBenchmarks().then(setBenchmarks).catch(console.error);
     fetchPopularModels().then(setPopularModels).catch(console.error);
     fetchStrategySupport().then(setStrategySupport).catch(console.error);
+    fetchRecipes().then(setRecipes).catch(console.error);
   }, []);
+
+  const handleApplyRecipe = (recipe: PruningRecipe) => {
+    setSelectedRecipeId(recipe.id);
+    setModelId(recipe.model_id);
+    setBenchmarkSource('native');
+    setSelectedBenchmark(recipe.benchmark);
+    setValidatedDataset(null);
+    setRetention(recipe.retain);
+    setPreset(recipe.preset);
+    setStrategy(recipe.strategy);
+    setDevice(recipe.recommended_device);
+  };
 
   // Inspect model when modelId changes (debounced)
   useEffect(() => {
@@ -257,6 +275,12 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           </div>
         </div>
       )}
+
+      <RecipeGallery
+        recipes={recipes}
+        selectedRecipeId={selectedRecipeId}
+        onSelect={handleApplyRecipe}
+      />
 
       <div className="bg-white border border-surface-border rounded-2xl p-6 sm:p-8 shadow-sm space-y-8">
         {/* Step 1: Model Selection */}

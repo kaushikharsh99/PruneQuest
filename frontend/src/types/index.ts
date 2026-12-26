@@ -289,3 +289,21 @@ export interface PromptTestResponse {
   pruned: PromptTestResult;
   baseline?: PromptTestResult | null;
 }
+
+export interface PruningRecipe {
+  id: string;
+  title: string;
+  family: string;
+  model_id: string;
+  params_label: string;
+  benchmark: string;
+  retain: number;
+  preset: string;
+  strategy: string;
+  estimated_min_vram_gb: number;
+  recommended_device: string;
+  description: string;
+  tags: string[];
+  requires_eval_extra: boolean;
+  cli_command: string;
+}

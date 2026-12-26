@@ -67,6 +67,9 @@ app.add_typer(runs_app, name="runs")
 datasets_app = typer.Typer(help="Universal dataset inspection, validation, and preview.")
 app.add_typer(datasets_app, name="datasets")
 
+recipes_app = typer.Typer(help="Browse curated ready-to-run optimization recipes.")
+app.add_typer(recipes_app, name="recipes")
+
 console = Console()
 
 
@@ -1336,6 +1339,74 @@ def uninstall_command(
     except (ValueError, RuntimeError) as exc:
         console.print(f"[bold red]Uninstall failed:[/bold red] {exc}")
         raise typer.Exit(1)
+
+
+@recipes_app.command("list")
+def recipes_list_command(
+    family: Optional[str] = typer.Option(None, "--family", "-f", help="Filter by model family (e.g. qwen2, llama, mistral)"),
+    max_vram: Optional[float] = typer.Option(None, "--max-vram", help="Filter recipes fitting within this VRAM budget (GB)"),
+    json_output: bool = typer.Option(False, "--json", help="Output recipes as JSON"),
+):
+    """List curated optimization recipes with VRAM estimates and CLI commands."""
+    import json
+    from prunequest.orchestrator.recipes import list_recipes
+
+    recipes = list_recipes(family=family, max_vram_gb=max_vram)
+    if json_output:
+        print(json.dumps([r.to_dict() for r in recipes], indent=2))
+        return
+
+    if not recipes:
+        console.print("[yellow]No curated recipes match the requested filters.[/yellow]")
+        return
+
+    table = Table(title="[bold blue]PruneQuest Curated Recipes[/bold blue]")
+    table.add_column("ID", style="cyan")
+    table.add_column("Model", style="green")
+    table.add_column("Strategy", style="magenta")
+    table.add_column("Benchmark", style="yellow")
+    table.add_column("Target", justify="right")
+    table.add_column("Est. VRAM", justify="right")
+    for r in recipes:
+        table.add_row(
+            r.id,
+            r.model_id,
+            r.strategy,
+            r.benchmark,
+            f"≥{int(round(r.retain * 100))}%",
+            f"~{r.estimated_min_vram_gb:.1f} GB",
+        )
+    console.print(table)
+
+
+@recipes_app.command("show")
+def recipes_show_command(
+    recipe_id: str = typer.Argument(..., help="Recipe ID from 'prunequest recipes list'"),
+    json_output: bool = typer.Option(False, "--json", help="Output recipe manifest as JSON"),
+):
+    """Show full details and ready-to-run command for a curated recipe."""
+    import json
+    from prunequest.orchestrator.recipes import get_recipe
+
+    try:
+        recipe = get_recipe(recipe_id)
+    except KeyError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(1)
+
+    if json_output:
+        print(json.dumps(recipe.to_dict(), indent=2))
+        return
+
+    console.print(Panel(
+        f"[bold cyan]{recipe.title}[/bold cyan]\n"
+        f"[dim]{recipe.description}[/dim]\n\n"
+        f"Model: [green]{recipe.model_id}[/green] ({recipe.params_label})\n"
+        f"Strategy: [magenta]{recipe.strategy}[/magenta] | Preset: {recipe.preset} | Benchmark: [yellow]{recipe.benchmark}[/yellow]\n"
+        f"Retention Target: ≥{int(round(recipe.retain * 100))}% | Est. Min VRAM: ~{recipe.estimated_min_vram_gb:.1f} GB\n\n"
+        f"[bold]Command:[/bold]\n  {recipe.cli_command()}",
+        title=f"Recipe: {recipe.id}",
+    ))
 
 
 def main():
