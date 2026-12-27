@@ -387,6 +387,7 @@ def test_cli_studio_help():
     assert "--no-browser" in clean_stdout
     assert "-n" in clean_stdout
     assert "--allow-remote" in clean_stdout
+    assert "--secure" in clean_stdout
 
 
 def test_cli_studio_short_flags_forward_options():
@@ -405,6 +406,27 @@ def test_cli_studio_short_flags_forward_options():
         no_browser=True,
         reload=False,
         allow_remote=True,
+        secure=False,
+    )
+
+
+def test_cli_studio_secure_flag_forwards_option():
+    import sys
+    import types
+    from unittest.mock import MagicMock
+
+    mock_launch = MagicMock()
+    fake_studio = types.SimpleNamespace(launch_studio=mock_launch)
+    with patch.dict(sys.modules, {"prunequest.studio": fake_studio}):
+        result = runner.invoke(app, ["studio", "-p", "8765", "-n", "--secure"])
+    assert result.exit_code == 0, result.output
+    mock_launch.assert_called_once_with(
+        host="127.0.0.1",
+        port=8765,
+        no_browser=True,
+        reload=False,
+        allow_remote=False,
+        secure=True,
     )
 
 

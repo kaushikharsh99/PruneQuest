@@ -1233,6 +1233,11 @@ def studio_command(
         "--allow-remote",
         help="Confirm binding Studio to a non-loopback host (Studio has no built-in user authentication)",
     ),
+    secure: bool = typer.Option(
+        False,
+        "--secure",
+        help="Expose Studio through a fail-closed Cloudflare HTTPS quick tunnel (keeps local bind on loopback)",
+    ),
 ):
     """Launch PruneQuest Studio local web application."""
     from prunequest.studio import launch_studio
@@ -1242,6 +1247,7 @@ def studio_command(
         no_browser=no_browser,
         reload=reload,
         allow_remote=allow_remote,
+        secure=secure,
     )
 
 

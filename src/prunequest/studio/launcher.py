@@ -91,11 +91,25 @@ def launch_studio(
     reload: bool = False,
     static_dir: Optional[str] = None,
     allow_remote: bool = False,
+    secure: bool = False,
 ):
     """
     Main entry point for 'prunequest studio' command.
     """
     # 0. Guard non-loopback binds (Studio has no built-in user authentication)
+    if secure and not is_loopback_host(host):
+        console.print(
+            Panel(
+                f"[bold red]Cannot combine --secure with non-loopback host '{host}'.[/bold red]\n\n"
+                "Secure tunnel mode binds Studio strictly to loopback so the raw local port is "
+                "never exposed without HTTPS.\n\n"
+                "Run with default loopback binding instead:\n"
+                f"    [bold green]prunequest studio --secure{f' -p {port}' if port is not None else ''}[/bold green]",
+                border_style="red",
+            )
+        )
+        sys.exit(2)
+
     if not is_loopback_host(host) and not allow_remote:
         port_hint = f" -p {port}" if port is not None else ""
         console.print(
@@ -129,13 +143,46 @@ def launch_studio(
     url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
     url = f"http://{url_host}:{target_port}"
 
+    # 2b. Optional fail-closed Cloudflare HTTPS quick tunnel (#233)
+    tunnel = None
+    tunnel_url: Optional[str] = None
+    allowed_hosts = {host, "127.0.0.1", "localhost", "[::1]"}
+    from prunequest.studio.security.middleware import parse_proxy_hosts
+
+    allowed_hosts.update(parse_proxy_hosts())
+    if secure:
+        from prunequest.studio.tunnel import CloudflareQuickTunnel, TunnelError
+
+        tunnel = CloudflareQuickTunnel(url)
+        try:
+            tunnel_url = tunnel.start()
+        except TunnelError as exc:
+            console.print(
+                Panel(
+                    f"[bold red]Failed to establish secure Cloudflare HTTPS tunnel.[/bold red]\n\n"
+                    f"{exc}\n\n"
+                    "Failing closed — PruneQuest Studio was not started.",
+                    border_style="red",
+                )
+            )
+            sys.exit(1)
+        if tunnel.hostname:
+            allowed_hosts.add(tunnel.hostname)
+
     # 3. Static assets inspection
     resolved_static = static_dir or DEFAULT_STATIC_DIR
     has_ui = os.path.exists(os.path.join(resolved_static, "index.html"))
 
+    tunnel_line = (
+        f"Public HTTPS Tunnel: [bold underline]{tunnel_url}[/bold underline]\n"
+        f"[yellow]Security note: Treat this URL as a secret — Studio has no built-in user auth yet (#199).[/yellow]\n"
+        if tunnel_url
+        else ""
+    )
     panel_text = (
         f"[bold #2d5a3f]PruneQuest Studio[/bold #2d5a3f]\n\n"
         f"Local URL: [bold underline]{url}[/bold underline]\n"
+        f"{tunnel_line}"
         f"Host: [dim]{host}[/dim] | Port: [dim]{target_port}[/dim]\n"
         f"Frontend UI: [green]{'Ready (Compiled)' if has_ui else 'API Mode (Fallback)'}[/green]\n\n"
         f"[dim]Press Ctrl+C to gracefully stop the studio server.[/dim]"
@@ -157,47 +204,50 @@ def launch_studio(
         threading.Thread(target=_open_browser_when_ready, daemon=True).start()
 
     # 5. Start Uvicorn Server
-    allowed_hosts = {host, "127.0.0.1", "localhost", "[::1]"}
     if not is_loopback_host(host):
         console.print(
             f"[bold yellow]Warning:[/bold yellow] Studio is bound to non-loopback host "
             f"[bold]{host}[/bold] without authentication. Only use on a trusted network."
         )
-    if reload:
-        env_keys = (_RELOAD_STATIC_DIR_ENV, _RELOAD_ALLOWED_HOSTS_ENV)
-        previous_env = {key: os.environ.get(key) for key in env_keys}
+    try:
+        if reload:
+            env_keys = (_RELOAD_STATIC_DIR_ENV, _RELOAD_ALLOWED_HOSTS_ENV)
+            previous_env = {key: os.environ.get(key) for key in env_keys}
+            try:
+                os.environ[_RELOAD_STATIC_DIR_ENV] = resolved_static
+                os.environ[_RELOAD_ALLOWED_HOSTS_ENV] = json.dumps(sorted(allowed_hosts))
+                uvicorn.run(
+                    "prunequest.studio.launcher:_create_reload_app",
+                    host=host,
+                    port=target_port,
+                    log_level="info",
+                    reload=True,
+                    reload_dirs=[os.path.dirname(os.path.dirname(os.path.abspath(__file__)))],
+                    factory=True,
+                )
+            except (KeyboardInterrupt, SystemExit):
+                console.print("\n[yellow]PruneQuest Studio server stopped.[/yellow]")
+            finally:
+                for key, value in previous_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            return
+
+        app = create_app(static_dir=resolved_static, allowed_hosts=allowed_hosts)
+        config = uvicorn.Config(
+            app=app,
+            host=host,
+            port=target_port,
+            log_level="info",
+            reload=False,
+        )
+        server = uvicorn.Server(config)
         try:
-            os.environ[_RELOAD_STATIC_DIR_ENV] = resolved_static
-            os.environ[_RELOAD_ALLOWED_HOSTS_ENV] = json.dumps(sorted(allowed_hosts))
-            uvicorn.run(
-                "prunequest.studio.launcher:_create_reload_app",
-                host=host,
-                port=target_port,
-                log_level="info",
-                reload=True,
-                reload_dirs=[os.path.dirname(os.path.dirname(os.path.abspath(__file__)))],
-                factory=True,
-            )
+            server.run()
         except (KeyboardInterrupt, SystemExit):
             console.print("\n[yellow]PruneQuest Studio server stopped.[/yellow]")
-        finally:
-            for key, value in previous_env.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-        return
-
-    app = create_app(static_dir=resolved_static, allowed_hosts=allowed_hosts)
-    config = uvicorn.Config(
-        app=app,
-        host=host,
-        port=target_port,
-        log_level="info",
-        reload=False,
-    )
-    server = uvicorn.Server(config)
-    try:
-        server.run()
-    except (KeyboardInterrupt, SystemExit):
-        console.print("\n[yellow]PruneQuest Studio server stopped.[/yellow]")
+    finally:
+        if tunnel is not None:
+            tunnel.stop()

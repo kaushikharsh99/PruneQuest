@@ -5,6 +5,7 @@ path traversal checks, and token sanitization.
 """
 
 from ipaddress import ip_address
+import os
 import re
 from pathlib import Path
 from typing import Set, Optional
@@ -48,6 +49,30 @@ def _origin_host(origin: str) -> Optional[str]:
     return _authority_host(parsed.netloc)
 
 
+def parse_proxy_hosts(raw: Optional[str] = None) -> Set[str]:
+    """Parse PRUNEQUEST_STUDIO_PROXY_HOSTS into normalized exact hostnames (no wildcards)."""
+    value = os.environ.get("PRUNEQUEST_STUDIO_PROXY_HOSTS", "") if raw is None else raw
+    hosts: Set[str] = set()
+    for token in re.split(r"[,\s]+", value.strip()):
+        if not token or token == "*":
+            continue
+        candidate = token
+        if candidate.startswith(("http://", "https://")):
+            try:
+                parsed_url = urlsplit(candidate)
+            except ValueError:
+                continue
+            if parsed_url.path not in ("", "/") or parsed_url.query or parsed_url.fragment:
+                continue
+            candidate = parsed_url.netloc
+        if "*" in candidate:
+            continue
+        host = _authority_host(candidate)
+        if host:
+            hosts.add(host)
+    return hosts
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """
     Validates Host and Origin headers to guard against DNS rebinding
@@ -56,7 +81,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app, allowed_hosts: Optional[Set[str]] = None):
         super().__init__(app)
-        configured_hosts = allowed_hosts or {"127.0.0.1", "localhost", "::1", "0.0.0.0", "testserver"}
+        configured_hosts = set(allowed_hosts or {"127.0.0.1", "localhost", "::1", "0.0.0.0", "testserver"})
+        configured_hosts.update(parse_proxy_hosts())
         self.allowed_hosts = {
             _normalized_host(host.removeprefix("[").removesuffix("]")) for host in configured_hosts
         }
