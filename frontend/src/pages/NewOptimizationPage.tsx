@@ -10,7 +10,11 @@ import {
   CheckCircle2,
   Sliders,
   ArrowRight,
+  Copy,
+  Download,
+  Upload,
 } from 'lucide-react';
+import { buildCliCommand, parseConfigYaml, serializeConfigYaml } from '../utils/configExport';
 import {
   BenchmarkInfo,
   ModelInspectResult,
@@ -73,6 +77,8 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({
   const [calibrationDataset, setCalibrationDataset] = useState<string>(initialConfig?.calibration_dataset || '');
   const [metric, setMetric] = useState<string>(initialConfig?.metric || '');
   const [customSplit, setCustomSplit] = useState<string>(initialConfig?.split || '');
+  const [allowZeroBaseline, setAllowZeroBaseline] = useState<boolean>(Boolean(initialConfig?.allow_zero_baseline));
+  const [copiedCli, setCopiedCli] = useState<boolean>(false);
   const nextConstraintIdRef = useRef<number>(1);
   const [extraConstraints, setExtraConstraints] = useState<
     Array<{ id: string; benchmark: string; retention: number; retentionInput: string }>
@@ -269,6 +275,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({
         metric: metric.trim() || undefined,
         split: customSplit.trim() || undefined,
         model_revision: modelRevision.trim() || undefined,
+        allow_zero_baseline: allowZeroBaseline,
         benchmark_constraints:
           extraConstraints.length > 0
             ? extraConstraints.map(({ benchmark, retention: r }) => ({ benchmark, retention: r }))
@@ -899,11 +906,21 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({
                 <label className="block font-medium text-stone-700 mb-1">Evaluation Metric (Optional)</label>
                 <input
                   type="text"
+                  list="pq-metric-options"
                   value={metric}
                   onChange={(e) => setMetric(e.target.value)}
-                  placeholder="e.g. exact_match, math_verify, perplexity"
+                  placeholder="Select or enter metric"
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 />
+                <datalist id="pq-metric-options">
+                  <option value="exact_match" />
+                  <option value="math_verify" />
+                  <option value="numeric_exact" />
+                  <option value="multiple_choice" />
+                  <option value="perplexity" />
+                  <option value="f1" />
+                  <option value="rouge_l" />
+                </datalist>
               </div>
 
               <div>
@@ -1022,20 +1039,201 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 />
               </div>
+
+              <label className="sm:col-span-2 inline-flex items-center gap-2 text-xs text-stone-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={allowZeroBaseline}
+                  onChange={(e) => setAllowZeroBaseline(e.target.checked)}
+                  className="rounded accent-sage-700"
+                />
+                <span>Allow continuing if baseline accuracy is 0.0% (`--allow-zero-baseline`)</span>
+              </label>
             </div>
           )}
         </div>
 
-        {/* Start Button */}
-        <div className="pt-2">
+        {/* Sticky Launch Summary & Config Export Bar (#242) */}
+        <div className="sticky bottom-3 z-20 rounded-2xl border border-surface-border bg-white/95 backdrop-blur shadow-lg p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-600">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-mono font-bold text-stone-900 truncate max-w-[200px]">
+                {modelId || 'No model'}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-sage-100 text-sage-900 font-semibold uppercase">
+                {strategy}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-surface-100 border border-surface-border">
+                {benchmarkSource === 'custom' ? 'custom dataset' : selectedBenchmark}
+              </span>
+              <span className="font-mono font-semibold text-sage-800">
+                ≥{(retention * 100).toFixed(1)}%
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd = buildCliCommand({
+                    model_id: modelId,
+                    benchmark: benchmarkSource === 'native' ? selectedBenchmark : undefined,
+                    dataset: benchmarkSource === 'custom' ? customDataset.trim() : undefined,
+                    input_column: inputColumn.trim() || undefined,
+                    target_column: targetColumn.trim() || undefined,
+                    metric: metric.trim() || undefined,
+                    retain: retention,
+                    preset,
+                    strategy,
+                    device,
+                    batch_size: batchSize,
+                    max_iterations: maxIterations,
+                    calibration_dataset: calibrationDataset.trim() || undefined,
+                    split: customSplit.trim() || undefined,
+                    model_revision: modelRevision.trim() || undefined,
+                    output_dir: outputDir.trim() || undefined,
+                    allow_zero_baseline: allowZeroBaseline,
+                  });
+                  navigator.clipboard?.writeText(cmd).then(() => {
+                    setCopiedCli(true);
+                    setTimeout(() => setCopiedCli(false), 1800);
+                  }).catch(() => {});
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-surface-border bg-surface-50 hover:bg-surface-100 px-2.5 py-1 font-semibold text-stone-700"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{copiedCli ? 'Copied CLI' : 'Copy CLI'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const yamlText = serializeConfigYaml({
+                    model_id: modelId,
+                    benchmark: benchmarkSource === 'native' ? selectedBenchmark : undefined,
+                    dataset: benchmarkSource === 'custom' ? customDataset.trim() : undefined,
+                    input_column: inputColumn.trim() || undefined,
+                    target_column: targetColumn.trim() || undefined,
+                    metric: metric.trim() || undefined,
+                    retain: retention,
+                    preset,
+                    strategy,
+                    device,
+                    batch_size: batchSize,
+                    max_iterations: maxIterations,
+                    calibration_dataset: calibrationDataset.trim() || undefined,
+                    split: customSplit.trim() || undefined,
+                    model_revision: modelRevision.trim() || undefined,
+                    output_dir: outputDir.trim() || undefined,
+                    allow_zero_baseline: allowZeroBaseline,
+                  });
+                  const blob = new Blob([yamlText], { type: 'application/x-yaml' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'prunequest_config.yaml';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-surface-border bg-surface-50 hover:bg-surface-100 px-2.5 py-1 font-semibold text-stone-700"
+              >
+                <Download className="w-3 h-3" />
+                <span>Download YAML</span>
+              </button>
+              <label className="inline-flex items-center gap-1 rounded-lg border border-surface-border bg-surface-50 hover:bg-surface-100 px-2.5 py-1 font-semibold text-stone-700 cursor-pointer">
+                <Upload className="w-3 h-3" />
+                <span>Load YAML</span>
+                <input
+                  type="file"
+                  accept=".yaml,.yml"
+                  className="sr-only"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const parsed = parseConfigYaml(await file.text());
+                    if (parsed.model_id) setModelId(parsed.model_id);
+                    if (parsed.model_revision !== undefined) setModelRevision(parsed.model_revision);
+                    if (parsed.dataset) {
+                      setBenchmarkSource('custom');
+                      setCustomDataset(parsed.dataset);
+                      setValidatedDataset(null);
+                    } else if (parsed.benchmark) {
+                      setBenchmarkSource('native');
+                      setSelectedBenchmark(parsed.benchmark);
+                    }
+                    if (parsed.input_column !== undefined) setInputColumn(parsed.input_column);
+                    if (parsed.target_column !== undefined) setTargetColumn(parsed.target_column);
+                    if (parsed.metric !== undefined) setMetric(parsed.metric);
+                    if (parsed.split !== undefined) setCustomSplit(parsed.split);
+                    if (parsed.retain !== undefined) setRetention(parsed.retain);
+                    if (parsed.preset) setPreset(parsed.preset);
+                    if (parsed.strategy) setStrategy(parsed.strategy);
+                    if (parsed.device) setDevice(parsed.device);
+                    if (parsed.batch_size !== undefined) setBatchSize(parsed.batch_size);
+                    if (parsed.max_iterations !== undefined) setMaxIterations(parsed.max_iterations);
+                    if (parsed.calibration_dataset !== undefined) setCalibrationDataset(parsed.calibration_dataset);
+                    if (parsed.output_dir !== undefined) setOutputDir(parsed.output_dir);
+                    if (parsed.allow_zero_baseline !== undefined) setAllowZeroBaseline(parsed.allow_zero_baseline);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {preflightPlan && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+              <div className="space-y-1">
+                <div className="flex justify-between font-mono text-stone-600">
+                  <span>{preflightPlan.device === 'cpu' ? 'RAM headroom' : 'VRAM headroom'}</span>
+                  <span>
+                    {preflightPlan.estimated_peak_memory_gb.toFixed(1)} / {preflightPlan.hardware_memory_gb.toFixed(1)} GB
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-surface-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      preflightPlan.estimated_peak_memory_gb <= preflightPlan.hardware_memory_gb
+                        ? 'bg-emerald-600'
+                        : 'bg-rose-600'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        (preflightPlan.estimated_peak_memory_gb / Math.max(preflightPlan.hardware_memory_gb, 0.1)) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between font-mono text-stone-600">
+                  <span>Disk headroom</span>
+                  <span>
+                    {preflightPlan.disk_space_required_gb.toFixed(1)} / {preflightPlan.disk_space_available_gb.toFixed(1)} GB
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-surface-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${preflightPlan.disk_sufficient ? 'bg-sage-600' : 'bg-rose-600'}`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        (preflightPlan.disk_space_required_gb / Math.max(preflightPlan.disk_space_available_gb, 0.1)) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
           {benchmarkSource === 'custom' && !customDatasetReady && (
-            <p className="mb-2 text-xs text-stone-600">Validate the custom dataset to start optimization.</p>
+            <p className="text-xs text-stone-600">Validate the custom dataset to start optimization.</p>
           )}
           <button
             type="button"
             disabled={!isFormValid || starting}
             onClick={handleStartOptimization}
-            className={`w-full py-3.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-all ${
+            className={`w-full py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-all ${
               isFormValid && !starting
                 ? 'bg-sage-700 hover:bg-sage-800 text-white hover:shadow-md cursor-pointer'
                 : 'bg-stone-200 text-stone-400 cursor-not-allowed'

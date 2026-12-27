@@ -154,6 +154,7 @@ export interface StartOptimizationRequest {
   split?: string;
   model_revision?: string;
   benchmark_constraints?: BenchmarkConstraintItem[];
+  allow_zero_baseline?: boolean;
 }
 
 export interface BenchmarkConstraintItem {
