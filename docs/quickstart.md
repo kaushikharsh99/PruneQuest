@@ -78,6 +78,15 @@ Parquet and Hugging Face sources use a deterministic pool of up to 128 valid uni
 training examples. Split-aware sources must have `train`; a flat file is treated as
 user-supplied training data. Dev/test splits are never an automatic training fallback.
 
+Before loading weights, recovery checks training prompts against the available
+`dev`, `acceptance`, `smoke`, `test`, and `final_test` splits of each native benchmark
+supplied through `--dataset` or `--benchmark`. This check runs even without
+`--eval-retention`. Prompts match after case folding and whitespace normalization,
+even if their IDs or answers differ. On a match, recovery stops and reports the
+first conflicting benchmark, split, and number of distinct matching prompts.
+For external training files, supply a native `--benchmark` to check against its
+splits. You remain responsible for keeping other held-out data separate.
+
 Add `--eval-retention --benchmark gsm8k` to score the recovered model on development
 data. When the input remains in its pruning run's `best/` or `checkpoints/<name>/`
 layout, the saved configuration restores the benchmark seed, partition settings,
@@ -86,9 +95,6 @@ benchmark/metric are required to calculate retention. Later recovery exports ret
 that original baseline protocol even when moved out of the run. Detached checkpoints
 without a recorded protocol, or incomplete baseline records, still produce an
 evaluation score with retention marked unavailable in the output and provenance.
-Training/evaluation overlap detected in
-native benchmark samples is rejected. Users supplying external training files remain
-responsible for keeping them independent of held-out evaluation data.
 
 ## Other workflows
 

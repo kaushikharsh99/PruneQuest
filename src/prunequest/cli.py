@@ -1033,7 +1033,10 @@ def recover_cmd(
     output: str = typer.Option(..., "--output", "-o", help="Final recovered checkpoint directory (new or empty)"),
     teacher: Optional[str] = typer.Option(None, "--teacher", help="Teacher model path or Hugging Face ID; required for distillation"),
     dataset: Optional[str] = typer.Option(None, "--dataset", help="Training dataset path or ID; split-aware sources use train"),
-    benchmark: Optional[str] = typer.Option(None, "--benchmark", help="Recovery benchmark, or evaluation benchmark when --dataset is supplied"),
+    benchmark: Optional[str] = typer.Option(
+        None, "--benchmark",
+        help="Recovery benchmark, or evaluation benchmark with --dataset. Native splits are checked for prompt overlap even without --eval-retention.",
+    ),
     method: str = typer.Option("lora", "--method", help="Recovery method: lora | distillation"),
     steps: int = typer.Option(20, "--steps", min=1, help="Maximum recovery training steps"),
     lr: float = typer.Option(2e-4, "--lr", min=0, help="Positive learning rate"),

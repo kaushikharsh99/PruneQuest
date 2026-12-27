@@ -154,6 +154,8 @@ prunequest recover --checkpoint ./pruned --output ./distilled \
 
 `--output` is the final Hugging Face checkpoint directory and must be new or empty.
 It contains model weights, tokenizer files, `provenance.json`, and `prunequest_metadata.json`.
+Recovery rejects training prompts that match held-out prompts in a supplied native
+benchmark, even when retention evaluation is off.
 Use `--eval-retention --benchmark gsm8k` to evaluate after recovery. Retention is
 reported only when the checkpoint provenance or its associated pruning run provides
 a comparable saved baseline and evaluation configuration; otherwise the benchmark

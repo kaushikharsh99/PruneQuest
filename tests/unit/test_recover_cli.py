@@ -439,12 +439,98 @@ def test_training_evaluation_overlap_rejected(harness):
     harness.loader.assert_not_called()
 
 
-def test_overlap_is_rejected_even_with_different_answers(harness):
-    harness.benchmark.splits["dev"] = [BenchmarkSample("other", "RECOVERY   question", "different answer")]
-    result = invoke(harness, "--benchmark", "gsm8k", "--eval-retention")
+@pytest.mark.parametrize("split", ["dev", "test"])
+@pytest.mark.parametrize("report", [False, True], ids=["no-report", "report"])
+def test_recovery_rejects_held_out_question(harness, split, report):
+    harness.benchmark.splits[split] = [BenchmarkSample("other", "  RECOVERY   question ", "different answer")]
+    args = ["--eval-retention"] if report else []
+    result = invoke(harness, "--benchmark", "gsm8k", *args)
+
     assert result.exit_code != 0
     assert "overlap" in result.output
     harness.loader.assert_not_called()
+    harness.recover.assert_not_called()
+
+
+@pytest.mark.parametrize("report", [False, True], ids=["no-report", "report"])
+def test_recovery_allows_disjoint_splits(harness, report):
+    splits = harness.benchmark.splits
+    splits.pop("recovery_reserved")
+    splits["test"] = [BenchmarkSample("t", "unseen question", "answer")]
+    # Native benchmark specs can include calibration prompts in "full".
+    splits["full"] = splits["calibration"] + splits["dev"] + splits["test"]
+    args = ["--eval-retention"] if report else []
+    result = invoke(harness, "--benchmark", "gsm8k", *args)
+
+    assert result.exit_code == 0, result.output
+    harness.recover.assert_called_once()
+    assert bool(harness.benchmark.evaluations) is report
+
+
+@pytest.mark.parametrize("split", ["dev", "acceptance", "smoke", "test", "final_test"])
+def test_benchmark_as_dataset_checks_its_own_holdouts(harness, split):
+    harness.benchmark.splits[split] = harness.benchmark.splits["recovery_reserved"]
+    result = invoke(harness, "--dataset", "gsm8k")
+
+    assert result.exit_code != 0
+    assert "overlap" in result.output
+    assert f"{split} split" in result.output
+    harness.loader.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["gsm8k", "other"])
+def test_separate_benchmarks_identify_which_holdout_overlaps(harness, source):
+    other = RecoveryBenchmark()
+    other.name = "other"
+    other.splits["recovery_reserved"] = [BenchmarkSample("o", "unrelated", "answer")]
+    benchmarks = {"gsm8k": harness.benchmark, "other": other}
+    harness.registry.side_effect = lambda name, **kwargs: benchmarks[name]
+    benchmarks[source].splits["test"] = harness.benchmark.splits["recovery_reserved"]
+
+    result = invoke(harness, "--dataset", "gsm8k", "--benchmark", "other")
+
+    assert result.exit_code != 0
+    assert "overlap" in result.output
+    assert source in result.output
+    harness.loader.assert_not_called()
+
+
+def test_external_dataset_overlap_counts_unique_questions(harness, tmp_path):
+    dataset = write_dataset(tmp_path / "training.jsonl")
+    harness.benchmark.splits["test"] = [
+        BenchmarkSample("a", "question 0", "other"),
+        BenchmarkSample("b", "QUESTION   0", "another"),
+        BenchmarkSample("c", "question 1", "different"),
+    ]
+    result = invoke(harness, "--dataset", dataset, "--benchmark", "gsm8k")
+
+    assert result.exit_code != 0
+    assert "test split" in result.output
+    assert "2 unique prompts" in result.output
+    harness.loader.assert_not_called()
+
+
+def test_recovery_reuses_training_splits_for_validation(harness):
+    harness.benchmark.load_data = Mock(wraps=harness.benchmark.load_data)
+    result = invoke(harness, "--dataset", "gsm8k", "--benchmark", "gsm8k", "--eval-retention")
+
+    assert result.exit_code == 0, result.output
+    harness.benchmark.load_data.assert_called_once()
+
+
+@pytest.mark.parametrize("report", [False, True], ids=["no-report", "report"])
+def test_only_retention_requires_nonempty_dev(harness, report):
+    harness.benchmark.splits.pop("dev")
+    args = ["--eval-retention"] if report else []
+    result = invoke(harness, "--benchmark", "gsm8k", *args)
+
+    if report:
+        assert result.exit_code != 0
+        assert "no non-empty dev split" in result.output
+        harness.loader.assert_not_called()
+    else:
+        assert result.exit_code == 0, result.output
+        harness.recover.assert_called_once()
 
 
 def test_detached_recovered_checkpoint_keeps_original_baseline(harness, tmp_path):

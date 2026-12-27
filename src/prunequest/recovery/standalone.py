@@ -15,7 +15,7 @@ from prunequest import __version__
 from prunequest.benchmarks.lm_eval import LMEvalBenchmarkAdapter
 from prunequest.benchmarks.registry import BenchmarkRegistry
 from prunequest.datasets.inspector import DatasetInspector
-from prunequest.datasets.models import DatasetSourceType
+from prunequest.datasets.models import DatasetSourceType, ResolvedDatasetSource
 from prunequest.datasets.partitioning import DatasetPartitioner
 from prunequest.datasets.resolver import DatasetSourceResolver
 from prunequest.datasets.scorers import ScorerRegistry
@@ -133,7 +133,24 @@ def _make_benchmark(name: str, protocol: dict | None):
     return benchmark
 
 
-def _benchmark_samples(benchmark) -> tuple[list, dict]:
+def _validate_recovery_splits(samples: list, benchmark_name: str, splits: dict, eval_split: str | None) -> None:
+    if eval_split is not None and not splits.get(eval_split):
+        raise ValueError(f"Benchmark has no non-empty {eval_split} split for recovery evaluation.")
+
+    training_inputs = {_sample_input(sample) for sample in samples}
+    # Check only held-out roles. Native specs can include calibration rows in "full".
+    for name in ("dev", "acceptance", "smoke", "test", "final_test"):
+        held_out = splits.get(name) or ()
+        overlap = training_inputs.intersection(_sample_input(sample) for sample in held_out)
+        if overlap:
+            count = len(overlap)
+            raise ValueError(
+                f"Recovery training and the {benchmark_name} {name} split overlap "
+                f"on {count} unique prompt{'s' if count != 1 else ''}."
+            )
+
+
+def _benchmark_samples(benchmark, eval_split: str | None = None) -> tuple[list, dict]:
     if isinstance(benchmark, LMEvalBenchmarkAdapter):
         raise ValueError("LM-Eval supplies evaluation only. Provide a separate training --dataset.")
     splits = benchmark.load_data()
@@ -141,16 +158,14 @@ def _benchmark_samples(benchmark) -> tuple[list, dict]:
     samples = splits.get(split) or []
     if not samples:
         raise ValueError("Benchmark has no recovery_reserved or calibration samples for recovery.")
+    _validate_recovery_splits(samples, benchmark.name, splits, eval_split)
     return samples, {
         "source": benchmark.name, "split": split, "num_samples": len(samples),
         "seed": benchmark.seed, "partitions": dict(benchmark.partition_sizes),
     }
 
 
-def _dataset_samples(source: str, benchmark=None) -> tuple[list, dict]:
-    resolved = DatasetSourceResolver.resolve(source)
-    if resolved.source_type in (DatasetSourceType.REGISTERED_BENCHMARK, DatasetSourceType.BENCHMARK_SPEC):
-        return _benchmark_samples(benchmark or _make_benchmark(source, None))
+def _dataset_samples(source: str, resolved: ResolvedDatasetSource) -> tuple[list, dict]:
     if resolved.source_type == DatasetSourceType.LM_EVAL:
         raise ValueError("LM-Eval cannot be used as a recovery training dataset.")
     # Preview defaults can prefer test/validation. Split-aware sources must use train.
@@ -257,29 +272,27 @@ def recover_checkpoint(
     source_metadata = _read_metadata(source)
     baseline, protocol, baseline_reason = _baseline_context(source, benchmark, source_metadata)
     bench = _make_benchmark(benchmark, protocol) if benchmark else None
-    if dataset:
-        training_bench = bench if dataset == benchmark else None
-        resolved = DatasetSourceResolver.resolve(dataset)
-        if training_bench is None and resolved.source_type in (
-            DatasetSourceType.REGISTERED_BENCHMARK, DatasetSourceType.BENCHMARK_SPEC,
-        ):
-            _, training_protocol, _ = _baseline_context(source, dataset, source_metadata)
-            training_bench = _make_benchmark(dataset, training_protocol)
-        samples, data_metadata = _dataset_samples(dataset, training_bench)
+    eval_split = None
+    if eval_retention:
+        eval_split = protocol["split"] if protocol else "dev"
+
+    if not dataset or dataset == benchmark:
+        samples, data_metadata = _benchmark_samples(bench, eval_split)
     else:
-        samples, data_metadata = _benchmark_samples(bench)
-    data_metadata["source"] = dataset or benchmark
-    if eval_retention and isinstance(bench, LMEvalBenchmarkAdapter):
         resolved = DatasetSourceResolver.resolve(dataset)
-        bench.validate_calibration(resolved.path_or_id, "train")
-    if eval_retention and not isinstance(bench, LMEvalBenchmarkAdapter):
-        splits = bench.load_data()
-        split = protocol["split"] if protocol else "dev"
-        if not splits.get(split):
-            raise ValueError(f"Benchmark has no non-empty {split} split for recovery evaluation.")
-        training_inputs = {_sample_input(sample) for sample in samples}
-        if any(_sample_input(sample) in training_inputs for sample in splits[split]):
-            raise ValueError("Recovery training samples overlap the benchmark evaluation split.")
+        if resolved.source_type in (DatasetSourceType.REGISTERED_BENCHMARK, DatasetSourceType.BENCHMARK_SPEC):
+            _, training_protocol, _ = _baseline_context(source, dataset, source_metadata)
+            samples, data_metadata = _benchmark_samples(_make_benchmark(dataset, training_protocol))
+        else:
+            samples, data_metadata = _dataset_samples(dataset, resolved)
+
+        # A separate benchmark has its own holdouts, even when scoring is disabled.
+        if isinstance(bench, LMEvalBenchmarkAdapter):
+            if eval_retention:
+                bench.validate_calibration(resolved.path_or_id, "train")
+        elif bench is not None:
+            _validate_recovery_splits(samples, bench.name, bench.load_data(), eval_split)
+    data_metadata["source"] = dataset or benchmark
 
     model = tokenizer = teacher_model = result = None
     try:
@@ -305,10 +318,9 @@ def recover_checkpoint(
         teacher_model = None
         clean_gpu_memory(resolved_device)
         evaluation = None
-        if eval_retention:
-            split = protocol["split"] if protocol else "dev"
+        if eval_split is not None:
             score = bench.evaluate(
-                model=result.model, tokenizer=tokenizer, split_name=split,
+                model=result.model, tokenizer=tokenizer, split_name=eval_split,
                 max_samples=protocol["max_samples"] if protocol else None, device=resolved_device,
             )
             expected_metric = protocol.get("metric") if protocol else None
@@ -321,7 +333,7 @@ def recover_checkpoint(
                 retention = ScorerRegistry.compute_retention_pct(baseline, score.accuracy, bench.metric_direction != "lower")
             evaluation = {
                 "benchmark": benchmark, "metric": bench.metric_name, "metric_direction": bench.metric_direction,
-                "split": split, "num_samples": score.total, "score": score.accuracy,
+                "split": eval_split, "num_samples": score.total, "score": score.accuracy,
                 "baseline_score": baseline, "retention_pct": retention,
                 "retention_unavailable_reason": baseline_reason if retention is None else None,
                 "protocol": protocol,
