@@ -8,6 +8,7 @@ import { NewOptimizationPage } from './pages/NewOptimizationPage';
 import { RunningPage } from './pages/RunningPage';
 import { ResultsPage } from './pages/ResultsPage';
 import { LibraryPage } from './pages/LibraryPage';
+import { SettingsPage } from './pages/SettingsPage';
 import {
   ActiveOptimization,
   PruningRecipe,
@@ -344,22 +345,7 @@ export const App: React.FC = () => {
             )}
 
             {currentTab === 'settings' && (
-              <div className="max-w-4xl mx-auto space-y-6">
-                <div>
-                  <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
-                    Settings &amp; Environment
-                  </h1>
-                  <p className="text-sm text-stone-500 mt-1">
-                    Hardware snapshot and Studio workspace info.
-                  </p>
-                </div>
-                <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm text-xs space-y-2">
-                  <p><span className="font-semibold text-stone-700">Device:</span> {systemInfo?.device_name || 'Detecting…'}</p>
-                  <p><span className="font-semibold text-stone-700">PyTorch:</span> {systemInfo?.torch_version || '—'}</p>
-                  <p><span className="font-semibold text-stone-700">Python:</span> {systemInfo?.python_version || '—'}</p>
-                  <p><span className="font-semibold text-stone-700">Free Disk:</span> {systemInfo?.free_disk_gb != null ? `${systemInfo.free_disk_gb} GB` : '—'}</p>
-                </div>
-              </div>
+              <SettingsPage systemInfo={systemInfo} />
             )}
           </ErrorBoundary>
         </main>

@@ -1,6 +1,7 @@
 import {
   ActiveOptimization,
   SystemInfo,
+  SystemDiagnosticsResponse,
   ModelInspectResult,
   BenchmarkInfo,
   DatasetInspectResult,
@@ -40,6 +41,18 @@ const BASE_URL = '/api/v1';
 export async function fetchSystemInfo(): Promise<SystemInfo> {
   const res = await fetch(`${BASE_URL}/system`);
   if (!res.ok) throw new Error('Failed to fetch system hardware information');
+  return res.json();
+}
+
+export async function fetchSystemDiagnostics(
+  params?: { checkUpdates?: boolean; checkHf?: boolean },
+  signal?: AbortSignal
+): Promise<SystemDiagnosticsResponse> {
+  const q = new URLSearchParams();
+  if (params?.checkUpdates) q.set('check_updates', 'true');
+  if (params?.checkHf) q.set('check_hf', 'true');
+  const res = await fetch(`${BASE_URL}/system/diagnostics?${q.toString()}`, { signal });
+  if (!res.ok) throw new Error('Failed to fetch environment diagnostics');
   return res.json();
 }
 

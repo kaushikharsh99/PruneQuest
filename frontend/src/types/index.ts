@@ -6,6 +6,18 @@ export interface SystemDeviceInfo {
   vram_free_gb: number;
 }
 
+export interface OptionalExtraStatus {
+  installed: boolean;
+  details: string;
+  install_command: string;
+}
+
+export interface HfAuthStatus {
+  logged_in: boolean;
+  username?: string | null;
+  source?: string | null;
+}
+
 export interface SystemInfo {
   os_name: string;
   python_version: string;
@@ -21,6 +33,22 @@ export interface SystemInfo {
   mps_available?: boolean;
   free_disk_gb?: number;
   available_devices?: SystemDeviceInfo[];
+  prunequest_version?: string;
+  cuda_version?: string | null;
+  rocm_version?: string | null;
+  driver_version?: string | null;
+  runs_root?: string;
+  cloudflared_available?: boolean;
+  proxy_hosts_configured?: boolean;
+  optional_extras?: Record<string, OptionalExtraStatus>;
+  hf_auth?: HfAuthStatus | null;
+}
+
+export interface SystemDiagnosticsResponse extends SystemInfo {
+  latest_version?: string | null;
+  update_available?: boolean;
+  checked_updates?: boolean;
+  checked_hf?: boolean;
 }
 
 export interface ModelInspectResult {

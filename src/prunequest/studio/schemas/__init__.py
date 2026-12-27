@@ -14,6 +14,18 @@ class SystemDeviceInfo(BaseModel):
     vram_free_gb: float = 0.0
 
 
+class OptionalExtraStatus(BaseModel):
+    installed: bool
+    details: str
+    install_command: str
+
+
+class HfAuthStatus(BaseModel):
+    logged_in: bool
+    username: Optional[str] = None
+    source: Optional[str] = None
+
+
 class SystemInfoResponse(BaseModel):
     os_name: str
     python_version: str
@@ -29,6 +41,15 @@ class SystemInfoResponse(BaseModel):
     mps_available: bool = False
     free_disk_gb: float = 0.0
     available_devices: List[SystemDeviceInfo] = Field(default_factory=list)
+    prunequest_version: str = ""
+    cuda_version: Optional[str] = None
+    rocm_version: Optional[str] = None
+    driver_version: Optional[str] = None
+    runs_root: str = ""
+    cloudflared_available: bool = False
+    proxy_hosts_configured: bool = False
+    optional_extras: Dict[str, OptionalExtraStatus] = Field(default_factory=dict)
+    hf_auth: Optional[HfAuthStatus] = None
 
 
 class ModelInspectRequest(BaseModel):
