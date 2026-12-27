@@ -19,6 +19,13 @@ import {
   PromptTestRequest,
   PromptTestResponse,
   PruningRecipe,
+  ModelSessionStatus,
+  ChatMessage,
+  ChatPresetPrompt,
+  ChatSlotResult,
+  ChatVoteWinner,
+  ChatVotesResponse,
+  ChatVoteTally,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -340,4 +347,159 @@ export async function fetchRecipes(): Promise<PruningRecipe[]> {
   const res = await fetch(`${BASE_URL}/models/recipes`);
   if (!res.ok) throw new Error('Failed to fetch recipe gallery');
   return res.json();
+}
+
+export async function fetchModelSession(signal?: AbortSignal): Promise<ModelSessionStatus> {
+  const res = await fetch(`${BASE_URL}/models/session`, { signal });
+  if (!res.ok) throw new Error('Failed to check model session status');
+  return res.json();
+}
+
+export async function unloadModelSession(): Promise<{ unloaded: boolean; session: ModelSessionStatus }> {
+  const res = await fetch(`${BASE_URL}/models/session/unload`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to unload model session');
+  }
+  return res.json();
+}
+
+export async function cancelModelSessionStream(streamId?: string): Promise<void> {
+  const query = streamId ? `?stream_id=${encodeURIComponent(streamId)}` : '';
+  await fetch(`${BASE_URL}/models/session/cancel${query}`, { method: 'POST' }).catch(() => {});
+}
+
+export async function fetchChatPresets(
+  runId: string,
+  signal?: AbortSignal
+): Promise<{
+  run_id: string;
+  model_id: string | null;
+  checkpoint_available: boolean;
+  presets: ChatPresetPrompt[];
+  session: ModelSessionStatus;
+}> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/chat/presets`, { signal });
+  if (!res.ok) throw new Error('Failed to fetch prompt presets');
+  return res.json();
+}
+
+export async function fetchChatVotes(runId: string, signal?: AbortSignal): Promise<ChatVotesResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/chat/votes`, { signal });
+  if (!res.ok) throw new Error('Failed to load battle votes');
+  return res.json();
+}
+
+export async function recordChatVote(
+  runId: string,
+  payload: {
+    prompt: string;
+    winner: ChatVoteWinner;
+    pruned_tokens?: number;
+    baseline_tokens?: number;
+    pruned_tokens_per_sec?: number;
+    baseline_tokens_per_sec?: number;
+  }
+): Promise<{ run_id: string; tally: ChatVoteTally }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/chat/votes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to save vote');
+  }
+  return res.json();
+}
+
+export interface StreamChatPayload {
+  messages: ChatMessage[];
+  mode: 'pruned' | 'baseline' | 'battle';
+  system_prompt?: string;
+  use_chat_template?: boolean;
+  chat_template?: string;
+  max_new_tokens?: number;
+  temperature?: number;
+  device?: string;
+}
+
+export interface StreamChatCallbacks {
+  onSession?: (data: {
+    stream_id: string;
+    mode: string;
+    slot: 'pruned' | 'baseline';
+    model_ref: string;
+    phase: string;
+    cache_hit: boolean;
+  }) => void;
+  onToken?: (data: { slot: 'pruned' | 'baseline'; text: string }) => void;
+  onSlotDone?: (data: ChatSlotResult) => void;
+  onError?: (data: { slot: string; message: string }) => void;
+  onDone?: (data: { stream_id: string; cancelled: boolean; session: ModelSessionStatus }) => void;
+}
+
+export async function streamChatSession(
+  runId: string,
+  payload: StreamChatPayload,
+  callbacks: StreamChatCallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Streaming chat request failed');
+  }
+  if (!res.body) {
+    throw new Error('Streaming response body unavailable');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatchBlock = (block: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split(/\r?\n/)) {
+      if (!rawLine || rawLine.startsWith(':')) continue;
+      if (rawLine.startsWith('event:')) {
+        eventName = rawLine.slice(6).trim();
+      } else if (rawLine.startsWith('data:')) {
+        dataLines.push(rawLine.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    let parsed: any;
+    try {
+      parsed = JSON.parse(dataLines.join('\n'));
+    } catch {
+      return;
+    }
+    if (eventName === 'session') callbacks.onSession?.(parsed);
+    else if (eventName === 'token') callbacks.onToken?.(parsed);
+    else if (eventName === 'slot_done') callbacks.onSlotDone?.(parsed);
+    else if (eventName === 'error') callbacks.onError?.(parsed);
+    else if (eventName === 'done') callbacks.onDone?.(parsed);
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let splitIdx = buffer.indexOf('\n\n');
+    while (splitIdx !== -1) {
+      const block = buffer.slice(0, splitIdx);
+      buffer = buffer.slice(splitIdx + 2);
+      dispatchBlock(block);
+      splitIdx = buffer.indexOf('\n\n');
+    }
+  }
+  const tail = buffer + decoder.decode();
+  if (tail.trim()) dispatchBlock(tail);
 }

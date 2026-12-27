@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import {
   ExportOptionsResponse,
-  PromptTestResponse,
   QuantExportMethodId,
   QuantizeExportResponse,
 } from '../types';
@@ -17,9 +16,9 @@ import {
   cancelExportTask,
   fetchExportOptions,
   fetchExportTaskStatus,
-  startAsyncPromptTest,
   startAsyncQuantizeExport,
 } from '../services/api';
+import { ModelPlayground } from './ModelPlayground';
 
 interface ExportAndTestPanelProps {
   runId: string;
@@ -59,17 +58,6 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
   const [exportError, setExportError] = useState<string | null>(null);
   const [latestExport, setLatestExport] = useState<QuantizeExportResponse | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  // Prompt test state
-  const [prompt, setPrompt] = useState<string>('Explain structured neural network pruning in two sentences.');
-  const [maxNewTokens, setMaxNewTokens] = useState<number>(64);
-  const [temperature, setTemperature] = useState<number>(0);
-  const [includeBaseline, setIncludeBaseline] = useState<boolean>(true);
-  const [testingPrompt, setTestingPrompt] = useState<boolean>(false);
-  const [promptTaskId, setPromptTaskId] = useState<string | null>(null);
-  const [promptProgress, setPromptProgress] = useState<string>('');
-  const [promptError, setPromptError] = useState<string | null>(null);
-  const [promptResult, setPromptResult] = useState<PromptTestResponse | null>(null);
   const mountedRef = React.useRef<boolean>(true);
 
   useEffect(() => {
@@ -167,34 +155,6 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
         setExporting(false);
         setExportTaskId(null);
         setExportProgress('');
-      }
-    }
-  };
-
-  const handleRunPrompt = async () => {
-    setTestingPrompt(true);
-    setPromptError(null);
-    setPromptProgress('Starting prompt check…');
-    try {
-      const task = await startAsyncPromptTest(runId, {
-        prompt: prompt.trim(),
-        max_new_tokens: maxNewTokens,
-        temperature,
-        include_baseline: includeBaseline,
-      });
-      setPromptTaskId(task.task_id);
-      setPromptProgress(task.progress_message);
-      const res = await pollTask<PromptTestResponse>(task.task_id, (msg) => {
-        if (mountedRef.current) setPromptProgress(msg);
-      });
-      if (res && mountedRef.current) setPromptResult(res);
-    } catch (err: any) {
-      if (mountedRef.current) setPromptError(err.message || 'Prompt test failed.');
-    } finally {
-      if (mountedRef.current) {
-        setTestingPrompt(false);
-        setPromptTaskId(null);
-        setPromptProgress('');
       }
     }
   };
@@ -461,124 +421,11 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
       )}
 
       {!loadingOptions && activeTab === 'prompt' && (
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <label className="text-xs font-semibold text-stone-700 block">Prompt</label>
-            <textarea
-              rows={3}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Enter a prompt to compare baseline and pruned model outputs..."
-              className="w-full rounded-xl border border-surface-border bg-surface-50 px-3 py-2 text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-sage-500/30"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-end gap-4">
-            <label className="text-xs text-stone-700 space-y-1">
-              <span className="font-semibold block">Max New Tokens</span>
-              <input
-                type="number"
-                min={1}
-                max={512}
-                value={maxNewTokens}
-                onChange={(e) => setMaxNewTokens(Number(e.target.value))}
-                className="w-24 rounded-lg border border-surface-border bg-white px-2.5 py-1.5 text-xs font-mono"
-              />
-            </label>
-            <label className="text-xs text-stone-700 space-y-1">
-              <span className="font-semibold block">Temperature</span>
-              <input
-                type="number"
-                min={0}
-                max={2}
-                step={0.1}
-                value={temperature}
-                onChange={(e) => setTemperature(Number(e.target.value))}
-                className="w-24 rounded-lg border border-surface-border bg-white px-2.5 py-1.5 text-xs font-mono"
-              />
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs text-stone-700 pb-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeBaseline}
-                onChange={(e) => setIncludeBaseline(e.target.checked)}
-                className="rounded border-surface-border text-sage-700"
-              />
-              <span>Compare against baseline</span>
-            </label>
-            <div className="flex items-center gap-2 ml-auto">
-              {testingPrompt && promptTaskId && (
-                <button
-                  type="button"
-                  onClick={() => handleCancelTask(promptTaskId)}
-                  className="inline-flex items-center gap-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold px-3 py-2 rounded-xl"
-                >
-                  Cancel
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={testingPrompt || !prompt.trim() || !options?.checkpoint_available}
-                onClick={handleRunPrompt}
-                className="inline-flex items-center gap-1.5 bg-sage-700 hover:bg-sage-800 text-white text-xs font-semibold px-4 py-2 rounded-xl disabled:opacity-40"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>{testingPrompt ? (promptProgress || 'Generating…') : 'Run Prompt Check'}</span>
-              </button>
-            </div>
-          </div>
-
-          {promptError && (
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{promptError}</span>
-            </div>
-          )}
-
-          {promptResult && (
-            <div className={`grid grid-cols-1 ${promptResult.baseline ? 'md:grid-cols-2' : ''} gap-4`}>
-              {promptResult.baseline && (
-                <div className="border border-surface-border rounded-xl p-4 bg-surface-50 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-stone-800">Baseline</span>
-                    {!promptResult.baseline.error && (
-                      <span className="text-[11px] font-mono text-stone-500">
-                        {promptResult.baseline.latency_ms.toFixed(0)} ms · {promptResult.baseline.tokens_generated} tok ·{' '}
-                        {promptResult.baseline.tokens_per_sec.toFixed(1)} tok/s
-                      </span>
-                    )}
-                  </div>
-                  {promptResult.baseline.error ? (
-                    <p className="text-xs text-rose-700">{promptResult.baseline.error}</p>
-                  ) : (
-                    <pre className="text-xs text-stone-800 whitespace-pre-wrap font-mono leading-relaxed">
-                      {promptResult.baseline.output_text || '(empty output)'}
-                    </pre>
-                  )}
-                </div>
-              )}
-
-              <div className="border border-sage-200 rounded-xl p-4 bg-sage-50/40 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-sage-900">Pruned Checkpoint</span>
-                  {!promptResult.pruned.error && (
-                    <span className="text-[11px] font-mono text-sage-700">
-                      {promptResult.pruned.latency_ms.toFixed(0)} ms · {promptResult.pruned.tokens_generated} tok ·{' '}
-                      {promptResult.pruned.tokens_per_sec.toFixed(1)} tok/s
-                    </span>
-                  )}
-                </div>
-                {promptResult.pruned.error ? (
-                  <p className="text-xs text-rose-700">{promptResult.pruned.error}</p>
-                ) : (
-                  <pre className="text-xs text-stone-900 whitespace-pre-wrap font-mono leading-relaxed">
-                    {promptResult.pruned.output_text || '(empty output)'}
-                  </pre>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        <ModelPlayground
+          runId={runId}
+          modelId={modelId}
+          checkpointAvailable={Boolean(options?.checkpoint_available)}
+        />
       )}
     </div>
   );

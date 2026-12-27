@@ -208,6 +208,14 @@ def _ensure_no_active_job(mgr: JobManager, target_job: Any = None) -> None:
             status_code=409,
             detail=f"GPU busy: {active_task.kind} task '{active_task.task_id}' is currently {active_task.status}.",
         )
+    from prunequest.studio.workers.model_session import ModelSessionManager
+
+    session_mgr = ModelSessionManager()
+    if session_mgr.is_busy():
+        raise HTTPException(
+            status_code=409,
+            detail="GPU busy: a streaming chat session is currently generating. Stop generation first.",
+        )
 
 
 def _resolve_run_metadata(run_dir: Optional[Path], job: Any) -> tuple[Optional[str], Optional[str]]:
@@ -380,6 +388,10 @@ def export_quantized_checkpoint(run_id: str, req: QuantizeExportRequest):
     recorded_checkpoint, _ = _resolve_run_metadata(run_dir, job)
     checkpoint_path = _resolve_checkpoint_path(run_dir, mgr.runs_root, recorded_checkpoint, req.checkpoint_path)
 
+    from prunequest.studio.workers.model_session import ModelSessionManager
+
+    ModelSessionManager().unload_if_idle()
+
     subdir_name = f"gguf-{req.gguf_outtype}" if req.method == "gguf" else req.method
     raw_output_dir = run_dir / "exports" / "quantized" / subdir_name
     safe_output_dir = validate_safe_path(str(raw_output_dir), str(run_dir))
@@ -528,6 +540,9 @@ def start_async_quantize_export(run_id: str, req: QuantizeExportRequest):
     def _run(set_progress, is_cancelled):
         if is_cancelled():
             return {}
+        from prunequest.studio.workers.model_session import ModelSessionManager
+
+        ModelSessionManager().unload_if_idle()
         set_progress(f"Exporting {req.method.upper()} artifact…")
         resolved_device = _resolve_device(req.device)
         cfg = QuantizationConfig(

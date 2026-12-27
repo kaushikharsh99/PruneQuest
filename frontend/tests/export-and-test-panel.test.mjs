@@ -45,6 +45,10 @@ test('ExportAndTestPanel renders quantization options and prompt test tab', asyn
     initialTab: 'prompt',
     initialOptions,
   }));
-  assert.match(promptHtml, /Compare against baseline/);
+  assert.match(promptHtml, /Unload \/ Free VRAM/);
+  assert.match(promptHtml, /Presets:/);
+  assert.match(promptHtml, /Compare against baseline \(Model Battle\)/);
+  assert.match(promptHtml, /Multi-turn chat/);
+  assert.match(promptHtml, /Chat template &amp; system prompt/);
   assert.match(promptHtml, /Run Prompt Check/);
 });

@@ -321,3 +321,68 @@ export interface PruningRecipe {
   requires_eval_extra: boolean;
   cli_command: string;
 }
+
+export interface ModelSessionStatus {
+  loaded: boolean;
+  model_ref: string | null;
+  device: string | null;
+  dtype: string | null;
+  idle_sec: number;
+  ttl_sec: number;
+  expires_in_sec: number;
+  busy: boolean;
+  stream_id: string | null;
+  has_chat_template: boolean;
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface ChatPresetPrompt {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface ChatSlotResult {
+  slot: 'pruned' | 'baseline';
+  model_ref: string;
+  output_text: string;
+  latency_ms: number;
+  first_token_ms: number | null;
+  tokens_generated: number;
+  tokens_per_sec: number;
+  cache_hit: boolean;
+  template_used: boolean;
+  cancelled: boolean;
+  error?: string | null;
+}
+
+export type ChatVoteWinner = 'pruned' | 'baseline' | 'tie' | 'both_bad';
+
+export interface ChatVoteTally {
+  pruned: number;
+  baseline: number;
+  tie: number;
+  both_bad: number;
+  total: number;
+}
+
+export interface ChatVoteRecord {
+  vote_id: string;
+  timestamp: string;
+  prompt: string;
+  winner: ChatVoteWinner;
+  pruned_tokens?: number | null;
+  baseline_tokens?: number | null;
+  pruned_tokens_per_sec?: number | null;
+  baseline_tokens_per_sec?: number | null;
+}
+
+export interface ChatVotesResponse {
+  run_id: string;
+  tally: ChatVoteTally;
+  votes: ChatVoteRecord[];
+}

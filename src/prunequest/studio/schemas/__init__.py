@@ -220,3 +220,29 @@ class PromptTestResponse(BaseModel):
     prompt: str
     pruned: PromptTestResult
     baseline: Optional[PromptTestResult] = None
+
+
+class ChatMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(..., max_length=8000)
+
+
+class ChatStreamRequest(BaseModel):
+    messages: List[ChatMessage] = Field(..., min_length=1, max_length=64)
+    mode: Literal["pruned", "baseline", "battle"] = "pruned"
+    system_prompt: Optional[str] = Field(default=None, max_length=4000)
+    use_chat_template: bool = True
+    chat_template: Optional[str] = Field(default=None, max_length=8000)
+    max_new_tokens: int = Field(default=128, ge=1, le=1024)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    device: str = "auto"
+    ttl_sec: Optional[int] = Field(default=None, ge=30, le=3600)
+
+
+class ChatVoteRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=4000)
+    winner: Literal["pruned", "baseline", "tie", "both_bad"]
+    pruned_tokens: Optional[int] = Field(default=None, ge=0)
+    baseline_tokens: Optional[int] = Field(default=None, ge=0)
+    pruned_tokens_per_sec: Optional[float] = Field(default=None, ge=0.0)
+    baseline_tokens_per_sec: Optional[float] = Field(default=None, ge=0.0)
