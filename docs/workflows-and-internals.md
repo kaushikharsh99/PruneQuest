@@ -80,7 +80,7 @@ Used by `prunequest datasets {inspect,preview,validate}`, `prunequest optimize -
 ## 6. Recovery & post-pruning quantization
 
 - **Recovery (`src/prunequest/recovery/trainer.py`)**:
-  - `RecoveryConfig` controls training budgets and adapter settings. Standalone `recover` supports `lora`, `distillation` and `dpo`. The optimizer supports `lora` and `distillation`.
+  - `RecoveryConfig` controls training budgets and adapter settings. Standalone `recover` supports `lora`, `distillation`, `dpo` and `grpo`. The optimizer supports `lora` and `distillation`.
   - Standalone LoRA and preference methods require matching PEFT targets and merge the adapter before export. Distillation can also train full model weights.
   - Preference recovery validates native splits before loading weights. `rollouts.py` samples from the student, `verifiers.py` grades completion text, and `preferences.py` compares the sampled token IDs under the student and frozen reference. See [preference recovery](quickstart.md#preference-recovery) for budget and metric semantics.
   - `"distillation"` requires a `teacher_model` and blends cross-entropy loss with masked token-level KL divergence scaled by $T^2$.

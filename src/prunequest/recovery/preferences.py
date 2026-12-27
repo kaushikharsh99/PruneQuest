@@ -41,6 +41,43 @@ def sampled_kl(policy, reference, mask):
     return delta.expm1() - delta
 
 
+def group_advantages(rewards: torch.Tensor) -> torch.Tensor:
+    """Standardize each prompt independently. Equal rewards give zero advantages."""
+    rewards = rewards.detach().float()
+    centered = rewards - rewards.mean(dim=1, keepdim=True)
+    scale = rewards.std(dim=1, unbiased=False, keepdim=True)
+    return centered / scale.clamp_min(1e-8)
+
+
+def grpo_loss(policy, old, reference, rewards, mask, beta, epsilon):
+    """DeepSeekMath Eq. 3, with a single on-policy update per sampled batch."""
+    advantages = group_advantages(rewards)
+    valid = advantages.any(dim=1)
+    if not valid.any():
+        raise ValueError("GRPO requires a group with distinct rewards.")
+    # Exclude tied groups from both the policy gradient and KL penalty.
+    rows = valid.repeat_interleave(rewards.shape[1])
+    active = mask & rows[:, None]
+    advantage = advantages.flatten()[:, None]
+    log_ratio = (policy - old.detach()).masked_fill(~active, 0.0)
+    ratio = log_ratio.exp()
+    clipped = ratio.clamp(1 - epsilon, 1 + epsilon)
+    surrogate = torch.minimum(ratio * advantage, clipped * advantage)
+    kl = sampled_kl(policy, reference, active)
+
+    # Give each completion equal weight, irrespective of the number of tokens before EOS.
+    def mean_per_completion(values):
+        totals = values.masked_fill(~active, 0.0).sum(dim=1)
+        return (totals[rows] / active[rows].sum(dim=1)).mean()
+
+    loss = mean_per_completion(beta * kl - surrogate)
+    return loss, {
+        "sampled_kl": mean_per_completion(kl.detach()).item(),
+        "ratio_mean": mean_per_completion(ratio.detach()).item(),
+        "advantage_std": advantages[valid].std(unbiased=False).item(),
+    }
+
+
 def train_preferences(
     model, reference, tokenizer, samples, task: PreferenceTask,
     config: "RecoveryConfig", optimizer, device: str,
@@ -75,9 +112,16 @@ def train_preferences(
                 ref = completion_logps(reference, batch)
             policy = completion_logps(model, batch)
             mask = batch.completion_mask
-            loss, margin = dpo_loss(policy, ref, rewards, mask, config.beta)
-            kl = sampled_kl(policy.detach(), ref, mask)
-            metrics.update(loss=loss.item(), margin=margin.item(), sampled_kl=kl[mask].mean().item())
+            if config.method == "grpo":
+                loss, stats = grpo_loss(
+                    policy, batch.old_logps, ref, rewards, mask, config.beta, config.clip_epsilon,
+                )
+                metrics.update(stats)
+            else:
+                loss, margin = dpo_loss(policy, ref, rewards, mask, config.beta)
+                kl = sampled_kl(policy.detach(), ref, mask)
+                metrics.update(margin=margin.item(), sampled_kl=kl[mask].mean().item())
+            metrics["loss"] = loss.item()
             if not all(math.isfinite(value) for value in metrics.values()):
                 raise ValueError("Non-finite preference metrics. Update aborted.")
             loss.backward()

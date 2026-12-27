@@ -88,7 +88,7 @@ def train(policy, reference, samples, method="dpo"):
     )
 
 
-@pytest.mark.parametrize("method", ["dpo"])
+@pytest.mark.parametrize("method", ["dpo", "grpo"])
 def test_online_update_skips_ties_and_freezes_reference(method):
     policy = TinyPolicy()
     reference = deepcopy(policy)
@@ -103,19 +103,42 @@ def test_online_update_skips_ties_and_freezes_reference(method):
     assert reference.scores.grad is None and reference.scores.count_nonzero() == 0
 
 
-def test_all_ties_have_a_finite_attempt_budget():
+def test_grpo_resamples_from_updated_student_with_reference_fixed():
     policy = TinyPolicy()
-    with pytest.raises(ValueError, match="after 2 attempts"):
-        train(policy, deepcopy(policy), [BenchmarkSample("one", "prompt", "unreachable")])
+    reference = deepcopy(policy)
+    losses, history = train(policy, reference, [BenchmarkSample("one", "prompt", "yes")], "grpo")
+    assert len(losses) == 2
+    assert history[0]["sampled_kl"] == 0.0
+    assert history[1]["sampled_kl"] > 0.0
+    # A stale sampling policy would no longer match the student on the second attempt.
+    assert history[1]["ratio_mean"] == pytest.approx(1.0)
+    assert reference.scores.count_nonzero() == 0
+
+
+@pytest.mark.parametrize("method", ["dpo", "grpo"])
+def test_nonfinite_gradients_abort_before_optimizer_step(method):
+    policy = TinyPolicy()
+    policy.scores.register_hook(lambda grad: torch.full_like(grad, float("inf")))
+    with pytest.raises(RuntimeError, match="non-finite"):
+        train(policy, deepcopy(policy), [BenchmarkSample("one", "prompt", "yes")], method)
     assert policy.scores.count_nonzero() == 0
 
 
-def test_nonfinite_metrics_abort_before_update():
+@pytest.mark.parametrize("method", ["dpo", "grpo"])
+def test_all_ties_have_a_finite_attempt_budget(method):
+    policy = TinyPolicy()
+    with pytest.raises(ValueError, match="after 2 attempts"):
+        train(policy, deepcopy(policy), [BenchmarkSample("one", "prompt", "unreachable")], method)
+    assert policy.scores.count_nonzero() == 0
+
+
+@pytest.mark.parametrize("method", ["dpo", "grpo"])
+def test_nonfinite_metrics_abort_before_update(method):
     policy = TinyPolicy()
     reference = deepcopy(policy)
     reference.scores.data[0] = float("nan")
     with pytest.raises(ValueError, match="Non-finite"):
-        train(policy, reference, [BenchmarkSample("one", "prompt", "yes")])
+        train(policy, reference, [BenchmarkSample("one", "prompt", "yes")], method)
     assert policy.scores.count_nonzero() == 0
 
 
@@ -140,7 +163,7 @@ def test_no_full_finetuning_fallback(monkeypatch):
         )
 
 
-@pytest.mark.parametrize("method", ["dpo"])
+@pytest.mark.parametrize("method", ["dpo", "grpo"])
 def test_preference_guards_run_before_weight_loading(tmp_path, monkeypatch, method):
     checkpoint = tmp_path / "student"
     checkpoint.mkdir()
@@ -166,7 +189,7 @@ def test_preference_guards_run_before_weight_loading(tmp_path, monkeypatch, meth
     loader.assert_not_called()
 
 
-@pytest.mark.parametrize("method", ["dpo"])
+@pytest.mark.parametrize("method", ["dpo", "grpo"])
 def test_preference_cli_merges_and_reloads_one_update(tmp_path, monkeypatch, method):
     pytest.importorskip("peft")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -209,3 +232,6 @@ def test_preference_cli_merges_and_reloads_one_update(tmp_path, monkeypatch, met
     assert summary["config"]["beta"] == 0.2
     assert summary["step_metrics"][0]["generated_tokens"] > 32
     assert all(math.isfinite(x) for x in summary["step_metrics"][0].values())
+    if method == "grpo":
+        assert summary["step_metrics"][0]["ratio_mean"] == pytest.approx(1.0, abs=1e-5)
+        assert summary["step_metrics"][0]["advantage_std"] == pytest.approx(1.0)

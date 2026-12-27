@@ -12,7 +12,7 @@ from transformers import PreTrainedModel, PreTrainedTokenizer
 
 from prunequest.recovery.preferences import PreferenceTask, train_preferences
 
-PREFERENCE_METHODS = ("dpo",)
+PREFERENCE_METHODS = ("dpo", "grpo")
 RECOVERY_METHODS = ("lora", "distillation", *PREFERENCE_METHODS)
 
 try:
@@ -55,6 +55,7 @@ class RecoveryConfig(BaseModel):
     num_generations: int = Field(default=4, ge=2)
     max_new_tokens: int = Field(default=64, gt=0)
     beta: float = Field(default=0.1, gt=0.0, allow_inf_nan=False)
+    clip_epsilon: float = Field(default=0.2, gt=0.0, lt=1.0)
     seed: int = Field(default=42, ge=0, lt=2**63)
 
 

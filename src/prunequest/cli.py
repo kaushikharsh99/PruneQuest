@@ -1037,12 +1037,13 @@ def recover_cmd(
         None, "--benchmark",
         help="Recovery benchmark, or evaluation benchmark with --dataset. Native splits are checked for prompt overlap even without --eval-retention.",
     ),
-    method: str = typer.Option("lora", "--method", help="Recovery method: lora | distillation | dpo"),
+    method: str = typer.Option("lora", "--method", help="Recovery method: lora | distillation | dpo | grpo"),
     steps: int = typer.Option(20, "--steps", min=1, help="Maximum training steps or preference sampling attempts"),
     num_generations: int = typer.Option(4, "--num-generations", min=2, help="Student completions per preference prompt"),
     max_new_tokens: int = typer.Option(64, "--max-new-tokens", min=1, help="Generated tokens per preference completion"),
     max_length: int = typer.Option(256, "--max-length", min=1, help="Maximum sequence length including the prompt"),
-    beta: float = typer.Option(0.1, "--beta", help="Positive preference regularization coefficient"),
+    beta: float = typer.Option(0.1, "--beta", help="Positive DPO margin scale or GRPO reference KL coefficient"),
+    clip_epsilon: float = typer.Option(0.2, "--clip-epsilon", help="GRPO probability ratio clipping radius, between 0 and 1"),
     seed: int = typer.Option(42, "--seed", min=0, help="Preference sampling seed (benchmark partitions keep their own seed)"),
     lr: float = typer.Option(2e-4, "--lr", min=0, help="Positive learning rate"),
     lora_r: int = typer.Option(8, "--lora-r", min=1, help="LoRA rank"),
@@ -1060,7 +1061,7 @@ def recover_cmd(
         config = RecoveryConfig(
             enabled=True, method=method, max_steps=steps, learning_rate=lr,
             num_generations=num_generations, max_new_tokens=max_new_tokens,
-            max_length=max_length, beta=beta, seed=seed,
+            max_length=max_length, beta=beta, clip_epsilon=clip_epsilon, seed=seed,
             lora_r=lora_r, lora_alpha=lora_alpha, distill_temperature=distill_temperature,
         )
         summary = recover_checkpoint(

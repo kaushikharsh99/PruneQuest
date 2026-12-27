@@ -121,6 +121,26 @@ occurrence on ties. It applies the [DPO objective](https://arxiv.org/html/2305.1
 to the difference in completion log probabilities relative to the frozen reference.
 `--beta` scales this margin. Sampled KL is a diagnostic for DPO.
 
+**GRPO** uses all the completions in each group with distinct rewards. It
+centers rewards per prompt and divides by the group's population standard
+deviation. Tied groups have zero advantages and are skipped. Following
+[DeepSeekMath, section 4.1](https://arxiv.org/html/2402.03300v1), the loss uses
+clipped token probability ratios and a sampled KL penalty toward the frozen
+reference. Tokens are averaged within each completion before averaging completions.
+
+```bash
+prunequest recover --method grpo --checkpoint ./pruned --teacher ./original \
+  --output ./recovered-grpo --benchmark gsm8k --steps 20 --num-generations 4 \
+  --max-new-tokens 256 --max-length 1024 --beta 0.1 --clip-epsilon 0.2 --seed 42
+```
+
+GRPO takes one update per informative batch and samples again from the updated
+student. The probability ratio compares the current student with its sampling-time
+log probabilities, so it should be close to one before each update. The clipping
+interval is `[1 - epsilon, 1 + epsilon]`. The separate reference supplies only
+the KL penalty, weighted by `--beta`. A balanced group can produce a near-zero
+loss and still give a nonzero gradient.
+
 Sampling uses temperature 1 without top-k or nucleus filtering. The first EOS
 counts toward the completion. The prompt and generation budget must fit within
 `--max-length` and both model context windows. The sampling seed leaves the
@@ -130,7 +150,8 @@ benchmark's partition seed unchanged. Larger groups increase peak memory.
 tie, recovery exits without exporting a checkpoint. Check the answer format or
 increase the generation budget. On success, `provenance.json` includes
 `recovery.attempts`, `steps_completed` and `step_metrics` with rewards, token
-counts, skipped groups, and the loss, sampled KL and margin for each update.
+counts, skipped groups, loss and sampled KL. DPO records the preference margin.
+GRPO records the mean probability ratio and standard deviation of valid advantages.
 
 ## Other workflows
 
