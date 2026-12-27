@@ -29,6 +29,8 @@ import {
   ServingApiKeyRecord,
   UploadedDatasetFile,
   BaselineSanityResponse,
+  HubModelSearchItem,
+  LocalCacheSummary,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -627,6 +629,49 @@ export async function runBaselineSanityCheck(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Baseline sanity check failed');
+  }
+  return res.json();
+}
+
+export async function searchHubModels(
+  q: string,
+  family?: string,
+  limit = 12,
+  signal?: AbortSignal
+): Promise<{
+  query: string;
+  family: string | null;
+  online: boolean;
+  results: HubModelSearchItem[];
+  error?: string | null;
+}> {
+  const params = new URLSearchParams({ q, limit: String(limit) });
+  if (family) params.set('family', family);
+  const res = await fetch(`${BASE_URL}/models/hub-search?${params.toString()}`, { signal });
+  if (!res.ok) throw new Error('Failed to search Hugging Face Hub');
+  return res.json();
+}
+
+export async function fetchLocalModelCache(signal?: AbortSignal): Promise<LocalCacheSummary> {
+  const res = await fetch(`${BASE_URL}/models/cache`, { signal });
+  if (!res.ok) throw new Error('Failed to scan local model cache');
+  return res.json();
+}
+
+export async function deleteLocalCacheItem(payload: {
+  kind: 'hf_cache' | 'run_intermediate';
+  id: string;
+  run_id?: string;
+  confirm: boolean;
+}): Promise<{ deleted: boolean; freed_bytes: number; path: string }> {
+  const res = await fetch(`${BASE_URL}/models/cache/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to delete cached item');
   }
   return res.json();
 }

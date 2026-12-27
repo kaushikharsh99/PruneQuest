@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { DatasetPreview } from '../components/DatasetPreview';
 import { RecipeGallery } from '../components/RecipeGallery';
+import { ModelHubAndCache } from '../components/ModelHubAndCache';
 import {
   Sparkles,
   ChevronDown,
@@ -369,6 +370,8 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
               </button>
             ))}
           </div>
+
+          <ModelHubAndCache onSelectModel={(selectedId) => setModelId(selectedId)} />
 
           {/* Architecture Inspection Feedback Card */}
           {modelReport && (

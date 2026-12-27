@@ -426,3 +426,43 @@ export interface BaselineSanityResponse {
   warning?: string | null;
   results: BaselineSanityResultRow[];
 }
+
+export interface HubModelSearchItem {
+  model_id: string;
+  family: string;
+  compatible: boolean;
+  compatibility_badge: string;
+  downloads: number;
+  likes: number;
+  pipeline_tag?: string | null;
+  gated: boolean;
+}
+
+export interface LocalCachedModel {
+  dir_name: string;
+  repo_id: string;
+  path: string;
+  size_bytes: number;
+  size_mb: number;
+  revisions_count: number;
+}
+
+export interface LocalRunIntermediate {
+  run_id: string;
+  name: string;
+  path: string;
+  size_bytes: number;
+  size_mb: number;
+  is_active_run: boolean;
+}
+
+export interface LocalCacheSummary {
+  hf_cache_dir: string;
+  hf_models: LocalCachedModel[];
+  hf_cache_total_bytes: number;
+  hf_cache_total_mb: number;
+  runs_intermediates: LocalRunIntermediate[];
+  runs_intermediate_total_bytes: number;
+  runs_intermediate_total_mb: number;
+  free_disk_gb: number;
+}
