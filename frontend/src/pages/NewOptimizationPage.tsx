@@ -36,36 +36,43 @@ import {
 interface NewOptimizationPageProps {
   onStartJob: (runId: string) => void;
   systemInfo?: SystemInfo;
+  initialConfig?: Partial<StartOptimizationRequest> | null;
 }
 
-export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStartJob, systemInfo }) => {
+export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({
+  onStartJob,
+  systemInfo,
+  initialConfig,
+}) => {
   // Form State
-  const [modelId, setModelId] = useState<string>('Qwen/Qwen2.5-0.5B-Instruct');
-  const [modelRevision, setModelRevision] = useState('');
-  const [benchmarkSource, setBenchmarkSource] = useState<'native' | 'custom'>('native');
+  const [modelId, setModelId] = useState<string>(initialConfig?.model_id || 'Qwen/Qwen2.5-0.5B-Instruct');
+  const [modelRevision, setModelRevision] = useState(initialConfig?.model_revision || '');
+  const [benchmarkSource, setBenchmarkSource] = useState<'native' | 'custom'>(
+    initialConfig?.dataset ? 'custom' : 'native'
+  );
   const [benchmarkQuery, setBenchmarkQuery] = useState('');
-  const [selectedBenchmark, setSelectedBenchmark] = useState<string>('gsm8k');
-  const [customDataset, setCustomDataset] = useState<string>('');
+  const [selectedBenchmark, setSelectedBenchmark] = useState<string>(initialConfig?.benchmark || 'gsm8k');
+  const [customDataset, setCustomDataset] = useState<string>(initialConfig?.dataset || '');
   const [uploadedFiles, setUploadedFiles] = useState<UploadedDatasetFile[]>([]);
   const [uploadingDataset, setUploadingDataset] = useState<boolean>(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
-  const [inputColumn, setInputColumn] = useState<string>('');
-  const [targetColumn, setTargetColumn] = useState<string>('');
+  const [inputColumn, setInputColumn] = useState<string>(initialConfig?.input_column || '');
+  const [targetColumn, setTargetColumn] = useState<string>(initialConfig?.target_column || '');
   const [validatedDataset, setValidatedDataset] = useState<string | null>(null);
-  const [retention, setRetention] = useState<number>(0.99);
-  const [preset, setPreset] = useState<string>('balanced');
+  const [retention, setRetention] = useState<number>(initialConfig?.retain ?? 0.99);
+  const [preset, setPreset] = useState<string>(initialConfig?.preset || 'balanced');
 
   // Advanced Settings State
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
-  const [strategy, setStrategy] = useState<string>('auto');
-  const [device, setDevice] = useState<string>('auto');
-  const [batchSize, setBatchSize] = useState<number | undefined>(undefined);
-  const [maxIterations, setMaxIterations] = useState<number | undefined>(undefined);
+  const [strategy, setStrategy] = useState<string>(initialConfig?.strategy || 'auto');
+  const [device, setDevice] = useState<string>(initialConfig?.device || 'auto');
+  const [batchSize, setBatchSize] = useState<number | undefined>(initialConfig?.batch_size);
+  const [maxIterations, setMaxIterations] = useState<number | undefined>(initialConfig?.max_iterations);
   const [outputDir, setOutputDir] = useState<string>('');
-  const [calibrationDataset, setCalibrationDataset] = useState<string>('');
-  const [metric, setMetric] = useState<string>('');
-  const [customSplit, setCustomSplit] = useState<string>('');
+  const [calibrationDataset, setCalibrationDataset] = useState<string>(initialConfig?.calibration_dataset || '');
+  const [metric, setMetric] = useState<string>(initialConfig?.metric || '');
+  const [customSplit, setCustomSplit] = useState<string>(initialConfig?.split || '');
   const nextConstraintIdRef = useRef<number>(1);
   const [extraConstraints, setExtraConstraints] = useState<
     Array<{ id: string; benchmark: string; retention: number; retentionInput: string }>

@@ -182,6 +182,10 @@ export interface RunSummaryItem {
   run_dir: string;
   baseline_accuracy?: number | null;
   zero_baseline?: boolean;
+  display_name?: string | null;
+  notes?: string;
+  tags?: string[];
+  pinned?: boolean;
 }
 
 export interface RunDetailItem {
@@ -210,6 +214,10 @@ export interface RunDetailItem {
   reports_dir: string;
   progress?: Record<string, any>;
   error?: string;
+  display_name?: string | null;
+  notes?: string;
+  tags?: string[];
+  pinned?: boolean;
 }
 
 export interface OptimizationEventPayload {
@@ -465,4 +473,20 @@ export interface LocalCacheSummary {
   runs_intermediate_total_bytes: number;
   runs_intermediate_total_mb: number;
   free_disk_gb: number;
+}
+
+export interface RunsPageResponse {
+  items: RunSummaryItem[];
+  total: number;
+  offset: number;
+  limit: number | null;
+}
+
+export interface BulkDeleteResponse {
+  dry_run: boolean;
+  deletable: Array<{ run_id: string; size_bytes: number; size_mb: number }>;
+  skipped: Array<{ run_id: string; reason: string }>;
+  reclaim_bytes: number;
+  reclaim_mb: number;
+  deleted_count: number;
 }

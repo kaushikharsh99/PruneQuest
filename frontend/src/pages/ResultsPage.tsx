@@ -7,16 +7,21 @@ import {
   RotateCcw,
   AlertCircle,
   Trash2,
+  Star,
 } from 'lucide-react';
-import { RunDetailItem, RunArtifactsResponse, FrontierCheckpoint } from '../types';
+import { RunDetailItem, RunArtifactsResponse, FrontierCheckpoint, StartOptimizationRequest } from '../types';
 import {
   fetchRunDetails,
   fetchRunReport,
   fetchRunArtifacts,
   fetchRunFrontier,
+  fetchRunCloneConfig,
   exportFrontierCheckpoint,
+  getArtifactDownloadUrl,
+  getCheckpointArchiveUrl,
   resumeRun,
   deleteRun,
+  updateRunMetadata,
 } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { MetricCard } from '../components/MetricCard';
@@ -28,9 +33,10 @@ const ReportMarkdown = React.lazy(() => import('../components/ReportMarkdown'));
 interface ResultsPageProps {
   runId: string;
   onNavigate: (tab: string, runId?: string) => void;
+  onCloneConfig?: (config: Partial<StartOptimizationRequest>) => void;
 }
 
-export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) => {
+export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate, onCloneConfig }) => {
   const [details, setDetails] = useState<RunDetailItem | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +54,12 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
   const [actionError, setActionError] = useState<string | null>(null);
   const [secondaryError, setSecondaryError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState<number>(0);
+  const [labelDraft, setLabelDraft] = useState<string>('');
+  const [notesDraft, setNotesDraft] = useState<string>('');
+  const [tagsDraft, setTagsDraft] = useState<string>('');
+  const [pinnedDraft, setPinnedDraft] = useState<boolean>(false);
+  const [savingMeta, setSavingMeta] = useState<boolean>(false);
+  const [metaSavedMsg, setMetaSavedMsg] = useState<string | null>(null);
   const pageSignal = useRef<AbortSignal | null>(null);
 
   useEffect(() => {
@@ -66,7 +78,13 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
 
     fetchRunDetails(runId, signal)
       .then((data) => {
-        if (!signal.aborted) setDetails(data);
+        if (!signal.aborted) {
+          setDetails(data);
+          setLabelDraft(data.display_name || '');
+          setNotesDraft(data.notes || '');
+          setTagsDraft((data.tags || []).join(', '));
+          setPinnedDraft(Boolean(data.pinned));
+        }
       })
       .catch((err) => {
         if (!signal.aborted) setError(err.message);
@@ -193,6 +211,42 @@ model = AutoModelForCausalLM.from_pretrained(
     }
   };
 
+  const handleSaveMetadata = async () => {
+    setSavingMeta(true);
+    setMetaSavedMsg(null);
+    setActionError(null);
+    try {
+      const parsedTags = tagsDraft
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const saved = await updateRunMetadata(runId, {
+        display_name: labelDraft.trim() || null,
+        notes: notesDraft.trim(),
+        tags: parsedTags,
+        pinned: pinnedDraft,
+      });
+      setDetails((prev) => (prev ? { ...prev, ...saved } : prev));
+      setMetaSavedMsg('Saved');
+      setTimeout(() => setMetaSavedMsg(null), 1800);
+    } catch (e: any) {
+      setActionError(`Could not save metadata: ${e.message}`);
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleClone = async () => {
+    if (!onCloneConfig) return;
+    setActionError(null);
+    try {
+      const res = await fetchRunCloneConfig(runId);
+      onCloneConfig(res.config);
+    } catch (e: any) {
+      setActionError(`Could not clone config: ${e.message}`);
+    }
+  };
+
   const handleExportFrontier = async (iterationId: string) => {
     setExportingId(iterationId);
     setExportStatus(null);
@@ -264,8 +318,11 @@ model = AutoModelForCausalLM.from_pretrained(
               )}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
-              {details.model_id}
+              {details.display_name || details.model_id}
             </h1>
+            {details.display_name && (
+              <p className="text-xs font-mono text-stone-500 mt-0.5">{details.model_id}</p>
+            )}
             <p className="text-xs text-stone-500 mt-1">
               Pruned with <span className="font-semibold capitalize">{details.strategy}</span> on{' '}
               <span className="font-semibold">{details.benchmark}</span> benchmark
@@ -318,6 +375,16 @@ model = AutoModelForCausalLM.from_pretrained(
                 <span>Summary Report</span>
               </button>
             )}
+            {onCloneConfig && (
+              <button
+                type="button"
+                onClick={handleClone}
+                className="inline-flex items-center gap-1.5 bg-surface-100 hover:bg-surface-200 text-stone-700 border border-surface-border text-xs font-semibold px-3.5 py-2 rounded-xl transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Clone Config</span>
+              </button>
+            )}
             <button
               onClick={() => onNavigate('new')}
               className="inline-flex items-center gap-1.5 bg-sage-700 hover:bg-sage-800 text-white text-xs font-semibold px-4 py-2 rounded-xl shadow-sm transition-colors"
@@ -367,6 +434,68 @@ model = AutoModelForCausalLM.from_pretrained(
 
       {zeroBaseline && <ZeroBaselineBanner benchmark={details.benchmark} />}
 
+      {/* Run Notes, Label, Tags & Pin (#238) */}
+      <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-3 text-xs">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-stone-900">Run Label, Notes &amp; Tags</h2>
+          <button
+            type="button"
+            onClick={() => setPinnedDraft((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+              pinnedDraft
+                ? 'bg-amber-50 border-amber-300 text-amber-800'
+                : 'bg-surface-50 border-surface-border text-stone-600'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${pinnedDraft ? 'fill-current' : ''}`} />
+            <span>{pinnedDraft ? 'Pinned' : 'Pin run'}</span>
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="space-y-1">
+            <span className="font-semibold text-stone-700">Display Name</span>
+            <input
+              type="text"
+              value={labelDraft}
+              onChange={(e) => setLabelDraft(e.target.value)}
+              placeholder="e.g. Qwen 0.5B — 20% FLAP sweep"
+              className="w-full rounded-lg border border-surface-border bg-surface-50 px-3 py-1.5"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-stone-700">Tags (comma-separated)</span>
+            <input
+              type="text"
+              value={tagsDraft}
+              onChange={(e) => setTagsDraft(e.target.value)}
+              placeholder="e.g. prod, fast, gsm8k"
+              className="w-full rounded-lg border border-surface-border bg-surface-50 px-3 py-1.5"
+            />
+          </label>
+        </div>
+        <label className="block space-y-1">
+          <span className="font-semibold text-stone-700">Notes</span>
+          <textarea
+            rows={2}
+            value={notesDraft}
+            onChange={(e) => setNotesDraft(e.target.value)}
+            placeholder="Observations, downstream latency notes, follow-up ideas..."
+            className="w-full rounded-lg border border-surface-border bg-surface-50 px-3 py-1.5"
+          />
+        </label>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={savingMeta}
+            onClick={handleSaveMetadata}
+            className="bg-sage-700 hover:bg-sage-800 text-white font-semibold px-3.5 py-1.5 rounded-lg disabled:opacity-50"
+          >
+            {savingMeta ? 'Saving…' : 'Save Metadata'}
+          </button>
+          {metaSavedMsg && <span className="text-emerald-700 font-semibold">{metaSavedMsg}</span>}
+        </div>
+      </div>
+
       {/* Deployment & Checkpoint Card */}
       {bestCheckpointPath ? (
         <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-4">
@@ -377,13 +506,31 @@ model = AutoModelForCausalLM.from_pretrained(
                 Directly loadable with AutoModelForCausalLM without custom code
               </p>
             </div>
-            <button
-              onClick={handleCopyPath}
-              className="inline-flex items-center gap-1.5 text-xs text-sage-800 bg-sage-100 hover:bg-sage-200 px-3 py-1.5 rounded-lg font-medium transition-colors"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{copiedPath ? 'Path Copied!' : 'Copy Path'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={getCheckpointArchiveUrl(runId, 'tar.gz')}
+                download
+                className="inline-flex items-center gap-1 text-xs text-stone-700 bg-surface-100 hover:bg-surface-200 border border-surface-border px-2.5 py-1.5 rounded-lg font-semibold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>.tar.gz</span>
+              </a>
+              <a
+                href={getCheckpointArchiveUrl(runId, 'zip')}
+                download
+                className="inline-flex items-center gap-1 text-xs text-stone-700 bg-surface-100 hover:bg-surface-200 border border-surface-border px-2.5 py-1.5 rounded-lg font-semibold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>.zip</span>
+              </a>
+              <button
+                onClick={handleCopyPath}
+                className="inline-flex items-center gap-1.5 text-xs text-sage-800 bg-sage-100 hover:bg-sage-200 px-3 py-1.5 rounded-lg font-medium transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedPath ? 'Path Copied!' : 'Copy Path'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="bg-surface-100 border border-surface-border rounded-xl p-3 font-mono text-xs text-stone-800 break-all select-all">
@@ -493,6 +640,31 @@ model = AutoModelForCausalLM.from_pretrained(
                 >
                   pareto_frontier.json
                 </button>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-stone-500">Download raw artifact:</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {artifacts.resolved_config_yaml && (
+                <a href={getArtifactDownloadUrl(runId, 'resolved_config.yaml')} download className="text-sage-700 hover:underline font-semibold inline-flex items-center gap-1">
+                  <Download className="w-3 h-3" />resolved_config.yaml
+                </a>
+              )}
+              {artifacts.history_csv && (
+                <a href={getArtifactDownloadUrl(runId, 'history.csv')} download className="text-sage-700 hover:underline font-semibold inline-flex items-center gap-1">
+                  <Download className="w-3 h-3" />history.csv
+                </a>
+              )}
+              {artifacts.pareto_frontier_json && (
+                <a href={getArtifactDownloadUrl(runId, 'pareto_frontier.json')} download className="text-sage-700 hover:underline font-semibold inline-flex items-center gap-1">
+                  <Download className="w-3 h-3" />pareto_frontier.json
+                </a>
+              )}
+              {reportMarkdown && (
+                <a href={getArtifactDownloadUrl(runId, 'summary.md')} download className="text-sage-700 hover:underline font-semibold inline-flex items-center gap-1">
+                  <Download className="w-3 h-3" />summary.md
+                </a>
               )}
             </div>
           </div>

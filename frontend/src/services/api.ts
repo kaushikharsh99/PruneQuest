@@ -31,6 +31,8 @@ import {
   BaselineSanityResponse,
   HubModelSearchItem,
   LocalCacheSummary,
+  RunsPageResponse,
+  BulkDeleteResponse,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -674,4 +676,76 @@ export async function deleteLocalCacheItem(payload: {
     throw new Error(err.detail || 'Failed to delete cached item');
   }
   return res.json();
+}
+
+export async function fetchRunsPage(params: {
+  status?: string;
+  q?: string;
+  tag?: string;
+  pinnedOnly?: boolean;
+  sort?: string;
+  offset?: number;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<RunsPageResponse> {
+  const query = new URLSearchParams();
+  query.set('include_total', 'true');
+  if (params.status) query.set('status', params.status);
+  if (params.q) query.set('q', params.q);
+  if (params.tag) query.set('tag', params.tag);
+  if (params.pinnedOnly) query.set('pinned_only', 'true');
+  if (params.sort) query.set('sort', params.sort);
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  const res = await fetch(`${BASE_URL}/runs?${query.toString()}`, { signal: params.signal });
+  if (!res.ok) throw new Error('Failed to fetch paginated runs library');
+  return res.json();
+}
+
+export async function updateRunMetadata(
+  runId: string,
+  payload: { display_name?: string | null; notes?: string; tags?: string[]; pinned?: boolean }
+): Promise<{ run_id: string; display_name: string | null; notes: string; tags: string[]; pinned: boolean }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/metadata`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to update run metadata');
+  }
+  return res.json();
+}
+
+export async function bulkDeleteRuns(runIds: string[], dryRun: boolean): Promise<BulkDeleteResponse> {
+  const res = await fetch(`${BASE_URL}/runs/bulk-delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ run_ids: runIds, dry_run: dryRun }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Bulk delete failed');
+  }
+  return res.json();
+}
+
+export async function fetchRunCloneConfig(
+  runId: string
+): Promise<{ source_run_id: string; config: Partial<StartOptimizationRequest> }> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/clone-config`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to load run configuration for cloning');
+  }
+  return res.json();
+}
+
+export function getArtifactDownloadUrl(runId: string, name: string): string {
+  return `${BASE_URL}/runs/${encodeURIComponent(runId)}/artifacts/download?name=${encodeURIComponent(name)}`;
+}
+
+export function getCheckpointArchiveUrl(runId: string, format: 'zip' | 'tar.gz' = 'tar.gz'): string {
+  return `${BASE_URL}/runs/${encodeURIComponent(runId)}/checkpoint/archive?format=${encodeURIComponent(format)}`;
 }

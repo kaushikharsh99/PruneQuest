@@ -4,18 +4,85 @@ Runs management and real-time SSE streaming API routes for PruneQuest Studio.
 
 import asyncio
 import json
+import os
+import shutil
+import tarfile
+import tempfile
+import uuid
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from typing import Any, Dict, List, Literal, Optional
+
+import yaml
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from prunequest.export.frontier import FrontierManager
 from prunequest.runs import RunDetails, RunManager, RunSummary
-from prunequest.studio.security import validate_safe_path
+from prunequest.studio.security import sanitize_sensitive_data, validate_safe_path
 from prunequest.studio.workers import JobManager, JobConflictError, StudioJob
 from prunequest.studio.workers.job_manager import ACTIVE_STATUSES
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
+
+_STUDIO_META_FILENAME = ".studio_meta.json"
+_ARTIFACT_DOWNLOAD_ALLOWLIST: Dict[str, tuple[list[str], str]] = {
+    "resolved_config.yaml": (["resolved_config.yaml"], "application/x-yaml"),
+    "history.csv": (["history.csv", "iterations_summary.csv", "reports/history.csv"], "text/csv"),
+    "pareto_frontier.json": (["pareto_frontier.json", "reports/pareto_frontier.json"], "application/json"),
+    "summary.md": (["reports/summary.md"], "text/markdown"),
+}
+
+
+def _read_studio_meta(run_dir: Path) -> Dict[str, Any]:
+    meta_path = run_dir / _STUDIO_META_FILENAME
+    if not meta_path.is_file():
+        return {"display_name": None, "notes": "", "tags": [], "pinned": False}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+        return {
+            "display_name": data.get("display_name") or None,
+            "notes": str(data.get("notes") or ""),
+            "tags": [str(t).strip()[:32] for t in tags if str(t).strip()][:12],
+            "pinned": bool(data.get("pinned", False)),
+            "updated_at": data.get("updated_at"),
+        }
+    except (OSError, json.JSONDecodeError):
+        return {"display_name": None, "notes": "", "tags": [], "pinned": False}
+
+
+def _write_studio_meta(run_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    meta_path = Path(validate_safe_path(str(run_dir / _STUDIO_META_FILENAME), str(run_dir)))
+    tmp_path = run_dir / f".{_STUDIO_META_FILENAME}.{uuid.uuid4().hex}.tmp"
+    payload = {**payload, "updated_at": datetime.now(timezone.utc).isoformat()}
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, meta_path)
+    return payload
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for root, _dirs, files in os.walk(path, followlinks=False):
+            for name in files:
+                fp = Path(root) / name
+                try:
+                    if not fp.is_symlink():
+                        total += fp.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return 0
+    return total
+
+
+def _cleanup_temp_file(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _job_run_dir(job: StudioJob) -> Path:
@@ -90,12 +157,18 @@ def _resolve_run(mgr: JobManager, run_id: str) -> tuple[Optional[Path], Optional
 
 @router.get("")
 def list_runs(
+    response: Response,
     status: Optional[str] = None,
     model: Optional[str] = None,
+    q: Optional[str] = None,
+    tag: Optional[str] = None,
+    pinned_only: bool = False,
     sort: str = "newest",
-    limit: Optional[int] = None,
+    offset: int = Query(default=0, ge=0),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    include_total: bool = False,
 ):
-    """Lists previous and active runs with filtering and sorting."""
+    """Lists previous and active runs with filtering, annotations, sorting, and server-side pagination."""
     mgr = JobManager()
     root = Path(mgr.runs_root).resolve()
     by_dir = {}
@@ -133,9 +206,92 @@ def list_runs(
         by_dir[run_dir] = summary
 
     runs = RunManager.select_runs(
-        list(by_dir.values()), status=status, model=model, sort=sort, limit=limit
+        list(by_dir.values()), status=status, model=model, sort=sort, limit=None
     )
-    return [r.to_dict() for r in runs]
+    enriched: List[Dict[str, Any]] = []
+    q_norm = q.strip().lower() if q else ""
+    tag_norm = tag.strip().lower() if tag else ""
+    for r in runs:
+        item = r.to_dict()
+        meta = _read_studio_meta(Path(r.run_dir))
+        item["display_name"] = meta["display_name"]
+        item["notes"] = meta["notes"]
+        item["tags"] = meta["tags"]
+        item["pinned"] = meta["pinned"]
+        if pinned_only and not item["pinned"]:
+            continue
+        if tag_norm and not any(t.lower() == tag_norm for t in item["tags"]):
+            continue
+        if q_norm:
+            hay = " ".join(
+                [
+                    str(item.get("run_id") or ""),
+                    str(item.get("display_name") or ""),
+                    str(item.get("model_id") or ""),
+                    str(item.get("benchmark") or ""),
+                    str(item.get("notes") or ""),
+                    " ".join(item["tags"]),
+                ]
+            ).lower()
+            if q_norm not in hay:
+                continue
+        enriched.append(item)
+
+    total = len(enriched)
+    page = enriched[offset:]
+    if limit is not None:
+        page = page[:limit]
+    response.headers["X-Total-Count"] = str(total)
+    if include_total:
+        return {"items": page, "total": total, "offset": offset, "limit": limit}
+    return page
+
+
+class BulkDeleteRequest(BaseModel):
+    run_ids: List[str] = Field(..., min_length=1, max_length=200)
+    dry_run: bool = True
+
+
+@router.post("/bulk-delete")
+def bulk_delete_runs(req: BulkDeleteRequest):
+    """Previews disk reclaim (`dry_run=true`) or deletes inactive runs in bulk (#238)."""
+    mgr = JobManager()
+    root = Path(mgr.runs_root).resolve()
+    deletable: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, str]] = []
+    reclaim_bytes = 0
+
+    for rid in dict.fromkeys(req.run_ids):
+        run_dir, job = _resolve_run(mgr, rid)
+        if job is not None and job.status in ACTIVE_STATUSES:
+            skipped.append({"run_id": rid, "reason": f"active ({job.status})"})
+            continue
+        if run_dir is None or not run_dir.is_dir():
+            skipped.append({"run_id": rid, "reason": "not found"})
+            continue
+        resolved_dir = run_dir.resolve()
+        if resolved_dir.parent != root:
+            skipped.append({"run_id": rid, "reason": "outside runs root"})
+            continue
+        size = _dir_size_bytes(resolved_dir)
+        if not req.dry_run:
+            try:
+                mgr.remove_job(job.job_id if job is not None else rid, run_dir=resolved_dir)
+            except JobConflictError as exc:
+                skipped.append({"run_id": rid, "reason": str(exc)})
+                continue
+            shutil.rmtree(resolved_dir)
+        reclaim_bytes += size
+        deletable.append({"run_id": rid, "size_bytes": size, "size_mb": round(size / (1024 * 1024), 2)})
+
+    return {
+        "dry_run": req.dry_run,
+        "deletable": deletable,
+        "skipped": skipped,
+        "reclaim_bytes": reclaim_bytes,
+        "reclaim_mb": round(reclaim_bytes / (1024 * 1024), 2),
+        "deleted_count": 0 if req.dry_run else len(deletable),
+    }
 
 
 @router.get("/compare")
@@ -172,6 +328,14 @@ def get_run(run_id: str):
         except (OSError, TypeError, ValueError) as e:
             raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found: {e}")
     data = details.to_dict()
+    if run_dir.is_dir():
+        meta = _read_studio_meta(run_dir)
+        data.update(
+            display_name=meta["display_name"],
+            notes=meta["notes"],
+            tags=meta["tags"],
+            pinned=meta["pinned"],
+        )
     if job:
         with job._lock:
             data.update(
@@ -181,6 +345,156 @@ def get_run(run_id: str):
                 error=job.error,
             )
     return data
+
+
+class RunMetadataUpdateRequest(BaseModel):
+    display_name: Optional[str] = Field(default=None, max_length=120)
+    notes: Optional[str] = Field(default=None, max_length=4000)
+    tags: Optional[List[str]] = Field(default=None, max_length=12)
+    pinned: Optional[bool] = None
+
+
+@router.patch("/{run_id}/metadata")
+def update_run_metadata(run_id: str, req: RunMetadataUpdateRequest):
+    """Updates Studio display label, notes, tags, and pin state without mutating manifest.json."""
+    run_dir, _ = _resolve_run(JobManager(), run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    current = _read_studio_meta(run_dir)
+    if req.display_name is not None:
+        current["display_name"] = req.display_name.strip() or None
+    if req.notes is not None:
+        current["notes"] = req.notes.strip()
+    if req.tags is not None:
+        cleaned_tags = list(dict.fromkeys(t.strip()[:32] for t in req.tags if t.strip()))[:12]
+        current["tags"] = cleaned_tags
+    if req.pinned is not None:
+        current["pinned"] = bool(req.pinned)
+    saved = _write_studio_meta(run_dir, current)
+    return {"run_id": run_id, **saved}
+
+
+@router.get("/{run_id}/artifacts/download")
+def download_run_artifact(run_id: str, name: str = Query(...)):
+    """Downloads an allowlisted run artifact (`resolved_config.yaml`, `history.csv`, `pareto_frontier.json`, `summary.md`)."""
+    spec = _ARTIFACT_DOWNLOAD_ALLOWLIST.get(name)
+    if spec is None:
+        allowed = ", ".join(sorted(_ARTIFACT_DOWNLOAD_ALLOWLIST))
+        raise HTTPException(status_code=400, detail=f"Unsupported artifact '{name}'. Allowed: {allowed}")
+    run_dir, _ = _resolve_run(JobManager(), run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    rel_paths, media_type = spec
+    for rel in rel_paths:
+        candidate = Path(validate_safe_path(str(run_dir / rel), str(run_dir)))
+        if candidate.is_file():
+            safe_dl_name = f"{run_id}_{name}".replace("/", "_").replace("\\", "_")
+            return FileResponse(path=str(candidate), media_type=media_type, filename=safe_dl_name)
+    raise HTTPException(status_code=404, detail=f"Artifact '{name}' not found for run '{run_id}'.")
+
+
+@router.get("/{run_id}/checkpoint/archive")
+def download_checkpoint_archive(
+    run_id: str,
+    background_tasks: BackgroundTasks,
+    format: Literal["zip", "tar.gz"] = Query(default="tar.gz"),
+):
+    """Exports the run's best checkpoint directory as a downloadable `.tar.gz` or `.zip` archive."""
+    mgr = JobManager()
+    run_dir, _ = _resolve_run(mgr, run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    details = RunManager.get_run(str(run_dir))
+    if not details or not details.best_checkpoint:
+        raise HTTPException(status_code=404, detail="No best checkpoint recorded for this run.")
+    ckpt_dir = Path(details.best_checkpoint).expanduser().resolve()
+    root = Path(mgr.runs_root).expanduser().resolve()
+    if not (ckpt_dir.is_relative_to(run_dir.resolve()) or ckpt_dir.is_relative_to(root)):
+        raise HTTPException(status_code=400, detail="Checkpoint escapes authorized directory.")
+    if not ckpt_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Checkpoint directory not found on disk.")
+
+    suffix = ".zip" if format == "zip" else ".tar.gz"
+    media_type = "application/zip" if format == "zip" else "application/gzip"
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix="prunequest_ckpt_", suffix=suffix)
+    os.close(tmp_fd)
+    try:
+        if format == "zip":
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for dirpath, _dirnames, filenames in os.walk(ckpt_dir, followlinks=False):
+                    for fname in filenames:
+                        fp = Path(dirpath) / fname
+                        if fp.is_symlink():
+                            continue
+                        zf.write(fp, arcname=str(fp.relative_to(ckpt_dir)))
+        else:
+            with tarfile.open(tmp_path, "w:gz") as tf:
+                for dirpath, _dirnames, filenames in os.walk(ckpt_dir, followlinks=False):
+                    for fname in filenames:
+                        fp = Path(dirpath) / fname
+                        if fp.is_symlink():
+                            continue
+                        tf.add(fp, arcname=str(fp.relative_to(ckpt_dir)))
+    except Exception as exc:
+        _cleanup_temp_file(tmp_path)
+        raise HTTPException(status_code=500, detail=str(sanitize_sensitive_data(str(exc)))) from exc
+
+    background_tasks.add_task(_cleanup_temp_file, tmp_path)
+    dl_name = f"{run_id}_checkpoint{suffix}".replace("/", "_").replace("\\", "_")
+    return FileResponse(path=tmp_path, media_type=media_type, filename=dl_name)
+
+
+@router.get("/{run_id}/clone-config")
+def get_run_clone_config(run_id: str):
+    """Returns StartOptimizationRequest-compatible fields cloned from an existing run."""
+    mgr = JobManager()
+    run_dir, job = _resolve_run(mgr, run_id)
+    if run_dir is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+
+    config: Dict[str, Any] = {}
+    if run_dir.is_dir():
+        cfg_path = run_dir / "resolved_config.yaml"
+        if cfg_path.is_file():
+            try:
+                loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+                if isinstance(loaded, dict):
+                    model_sec = loaded.get("model") if isinstance(loaded.get("model"), dict) else {}
+                    bench_sec = loaded.get("benchmark") if isinstance(loaded.get("benchmark"), dict) else {}
+                    ds_sec = loaded.get("dataset") if isinstance(loaded.get("dataset"), dict) else {}
+                    opt_sec = loaded.get("optimization") if isinstance(loaded.get("optimization"), dict) else {}
+                    if model_sec.get("model_id"):
+                        config["model_id"] = model_sec["model_id"]
+                    if bench_sec.get("name"):
+                        config["benchmark"] = bench_sec["name"]
+                    if ds_sec.get("source"):
+                        config["dataset"] = ds_sec["source"]
+                    if opt_sec.get("preset"):
+                        config["preset"] = opt_sec["preset"]
+                    if opt_sec.get("strategy"):
+                        config["strategy"] = opt_sec["strategy"]
+                    if opt_sec.get("retention_target") is not None:
+                        config["retain"] = float(opt_sec["retention_target"])
+            except (OSError, yaml.YAMLError, ValueError, TypeError):
+                pass
+        try:
+            details = RunManager.get_run(str(run_dir))
+            config.setdefault("model_id", details.model_id)
+            config.setdefault("benchmark", details.benchmark)
+            config.setdefault("strategy", details.strategy)
+            config.setdefault("preset", details.preset)
+            config.setdefault("device", details.device)
+            if details.retention_target_pct > 0:
+                config.setdefault("retain", round(details.retention_target_pct / 100.0, 4))
+        except Exception:
+            pass
+
+    if job and job.request_params:
+        for key in ("model_id", "benchmark", "dataset", "input_column", "target_column", "retain", "preset", "strategy", "device", "calibration_dataset", "metric", "split", "model_revision"):
+            if job.request_params.get(key) is not None:
+                config[key] = job.request_params[key]
+
+    return {"source_run_id": run_id, "config": sanitize_sensitive_data(config)}
 
 
 @router.get("/{run_id}/report")

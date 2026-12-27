@@ -5,7 +5,7 @@ import { NewOptimizationPage } from './pages/NewOptimizationPage';
 import { RunningPage } from './pages/RunningPage';
 import { ResultsPage } from './pages/ResultsPage';
 import { LibraryPage } from './pages/LibraryPage';
-import { ActiveOptimization, SystemInfo, RunSummaryItem } from './types';
+import { ActiveOptimization, SystemInfo, RunSummaryItem, StartOptimizationRequest } from './types';
 import { fetchSystemInfo, fetchRuns, fetchActiveOptimization } from './services/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AlertCircle, Sparkles } from 'lucide-react';
@@ -18,6 +18,7 @@ export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('home');
   const [activeRunId, setActiveRunId] = useState<string | undefined>(undefined);
   const [selectedResultRunId, setSelectedResultRunId] = useState<string | undefined>(undefined);
+  const [clonedConfig, setClonedConfig] = useState<Partial<StartOptimizationRequest> | null>(null);
 
   const [systemInfo, setSystemInfo] = useState<SystemInfo | undefined>(undefined);
   const [recentRuns, setRecentRuns] = useState<RunSummaryItem[]>([]);
@@ -117,9 +118,15 @@ export const App: React.FC = () => {
   };
 
   const handleStartJob = (runId: string) => {
+    setClonedConfig(null);
     setActiveRunId(runId);
     setCurrentTab('running');
     loadAppState(false);
+  };
+
+  const handleCloneConfig = (cfg: Partial<StartOptimizationRequest>) => {
+    setClonedConfig(cfg);
+    setCurrentTab('new');
   };
 
   const runningRunId = activeRunId || recentRuns[0]?.run_id;
@@ -180,7 +187,12 @@ export const App: React.FC = () => {
           )}
 
           {currentTab === 'new' && (
-            <NewOptimizationPage onStartJob={handleStartJob} systemInfo={systemInfo} />
+            <NewOptimizationPage
+              key={clonedConfig ? JSON.stringify(clonedConfig) : 'default-new'}
+              onStartJob={handleStartJob}
+              systemInfo={systemInfo}
+              initialConfig={clonedConfig}
+            />
           )}
 
           {currentTab === 'running' &&
@@ -203,6 +215,7 @@ export const App: React.FC = () => {
                 key={resultsRunId}
                 runId={resultsRunId}
                 onNavigate={handleNavigate}
+                onCloneConfig={handleCloneConfig}
               />
             ) : (
               renderEmptyRunState(
@@ -212,7 +225,7 @@ export const App: React.FC = () => {
             ))}
 
           {currentTab === 'library' && (
-            <LibraryPage onNavigate={handleNavigate} />
+            <LibraryPage onNavigate={handleNavigate} onCloneConfig={handleCloneConfig} />
           )}
         </ErrorBoundary>
       </main>
