@@ -396,3 +396,33 @@ export interface ServingApiKeyRecord {
   revoked_at: string | null;
   active: boolean;
 }
+
+export interface UploadedDatasetFile {
+  filename: string;
+  path: string;
+  size_bytes: number;
+  extension: string;
+  created_at?: string;
+}
+
+export interface BaselineSanityResultRow {
+  id: string;
+  prompt: string;
+  expected: string;
+  predicted: string;
+  matched: boolean;
+  scorer_note: string;
+  error?: string | null;
+}
+
+export interface BaselineSanityResponse {
+  model_id: string;
+  source: string;
+  scorer: string;
+  samples_checked: number;
+  correct_count: number;
+  accuracy: number;
+  all_zero_warning: boolean;
+  warning?: string | null;
+  results: BaselineSanityResultRow[];
+}

@@ -27,6 +27,8 @@ import {
   ChatVotesResponse,
   ChatVoteTally,
   ServingApiKeyRecord,
+  UploadedDatasetFile,
+  BaselineSanityResponse,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -550,6 +552,81 @@ export async function revokeServingApiKey(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Failed to revoke API key');
+  }
+  return res.json();
+}
+
+export async function fetchUploadedDatasets(
+  signal?: AbortSignal
+): Promise<{ datasets_dir: string; files: UploadedDatasetFile[] }> {
+  const res = await fetch(`${BASE_URL}/datasets/uploaded`, { signal });
+  if (!res.ok) throw new Error('Failed to load uploaded datasets');
+  return res.json();
+}
+
+export async function uploadDatasetFile(file: File): Promise<UploadedDatasetFile> {
+  const res = await fetch(`${BASE_URL}/datasets/upload`, {
+    method: 'POST',
+    headers: {
+      'X-Filename': file.name,
+      'Content-Type': 'application/octet-stream',
+    },
+    body: file,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to upload dataset file');
+  }
+  return res.json();
+}
+
+export async function deleteUploadedDataset(filename: string): Promise<void> {
+  const res = await fetch(`${BASE_URL}/datasets/uploaded/${encodeURIComponent(filename)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to delete uploaded dataset');
+  }
+}
+
+export async function previewDatasetTemplate(
+  input: DatasetInput & { prompt_template?: string; limit?: number },
+  signal?: AbortSignal
+): Promise<{ template_applied: boolean; samples: DatasetPreviewSample[] }> {
+  const res = await fetch(`${BASE_URL}/datasets/template-preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...input, limit: input.limit ?? 3 }),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to preview prompt template');
+  }
+  return res.json();
+}
+
+export async function runBaselineSanityCheck(
+  payload: DatasetInput & {
+    model_id: string;
+    prompt_template?: string;
+    scorer?: string;
+    max_new_tokens?: number;
+    device?: string;
+    sample_limit?: number;
+  },
+  signal?: AbortSignal
+): Promise<BaselineSanityResponse> {
+  const res = await fetch(`${BASE_URL}/datasets/sanity-check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Baseline sanity check failed');
   }
   return res.json();
 }

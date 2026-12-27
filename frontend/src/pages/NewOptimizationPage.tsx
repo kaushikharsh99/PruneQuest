@@ -17,15 +17,19 @@ import {
   PruningRecipe,
   StartOptimizationRequest,
   SystemInfo,
+  UploadedDatasetFile,
 } from '../types';
 import {
+  deleteUploadedDataset,
   fetchBenchmarks,
   fetchPopularModels,
   fetchRecipes,
   fetchStrategySupport,
+  fetchUploadedDatasets,
   inspectModel,
   runPreflight,
   startOptimization,
+  uploadDatasetFile,
 } from '../services/api';
 
 interface NewOptimizationPageProps {
@@ -41,6 +45,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const [benchmarkQuery, setBenchmarkQuery] = useState('');
   const [selectedBenchmark, setSelectedBenchmark] = useState<string>('gsm8k');
   const [customDataset, setCustomDataset] = useState<string>('');
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedDatasetFile[]>([]);
+  const [uploadingDataset, setUploadingDataset] = useState<boolean>(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [inputColumn, setInputColumn] = useState<string>('');
   const [targetColumn, setTargetColumn] = useState<string>('');
   const [validatedDataset, setValidatedDataset] = useState<string | null>(null);
@@ -84,7 +92,34 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     fetchPopularModels().then(setPopularModels).catch(console.error);
     fetchStrategySupport().then(setStrategySupport).catch(console.error);
     fetchRecipes().then(setRecipes).catch(console.error);
+    fetchUploadedDatasets().then((res) => setUploadedFiles(res.files || [])).catch(() => {});
   }, []);
+
+  const handleDatasetUpload = async (file: File | null | undefined) => {
+    if (!file) return;
+    setUploadingDataset(true);
+    setUploadError(null);
+    try {
+      const uploaded = await uploadDatasetFile(file);
+      setUploadedFiles((prev) => [uploaded, ...prev.filter((item) => item.filename !== uploaded.filename)]);
+      setCustomDataset(uploaded.path);
+      setValidatedDataset(null);
+    } catch (err: any) {
+      setUploadError(err.message || 'Dataset upload failed.');
+    } finally {
+      setUploadingDataset(false);
+    }
+  };
+
+  const handleDeleteUploaded = async (filename: string) => {
+    setUploadError(null);
+    try {
+      await deleteUploadedDataset(filename);
+      setUploadedFiles((prev) => prev.filter((item) => item.filename !== filename));
+    } catch (err: any) {
+      setUploadError(err.message || 'Failed to remove uploaded file.');
+    }
+  };
 
   const handleApplyRecipe = (recipe: PruningRecipe) => {
     setSelectedRecipeId(recipe.id);
@@ -476,6 +511,68 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
             </div>
           ) : (
             <div className="space-y-3 p-4 rounded-xl border border-surface-border bg-surface-50">
+              <div
+                onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragOver(false);
+                  handleDatasetUpload(e.dataTransfer.files?.[0]);
+                }}
+                className={`rounded-xl border-2 border-dashed px-4 py-4 text-center text-xs transition-colors ${
+                  isDragOver
+                    ? 'border-sage-600 bg-sage-50'
+                    : 'border-surface-border bg-white'
+                }`}
+              >
+                <p className="font-semibold text-stone-800">
+                  {uploadingDataset
+                    ? 'Uploading dataset…'
+                    : 'Drag & drop a dataset (.jsonl, .json, .csv, .parquet — max 25 MB)'}
+                </p>
+                <label className="mt-2 inline-block cursor-pointer rounded-lg border border-surface-border bg-surface-50 px-3 py-1 font-semibold text-sage-800 hover:bg-sage-50">
+                  Choose file
+                  <input
+                    type="file"
+                    accept=".jsonl,.json,.csv,.parquet"
+                    className="sr-only"
+                    onChange={(e) => {
+                      handleDatasetUpload(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {uploadError && <p role="alert" className="mt-2 text-rose-700">{uploadError}</p>}
+              </div>
+
+              {uploadedFiles.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-stone-500 font-semibold">Uploaded:</span>
+                  {uploadedFiles.slice(0, 6).map((f) => (
+                    <span
+                      key={f.filename}
+                      className="inline-flex items-center gap-1 rounded-full border border-surface-border bg-white px-2.5 py-0.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => { setCustomDataset(f.path); setValidatedDataset(null); }}
+                        className="font-mono text-stone-800 hover:text-sage-800"
+                      >
+                        {f.filename}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${f.filename}`}
+                        onClick={() => handleDeleteUploaded(f.filename)}
+                        className="text-stone-400 hover:text-rose-700"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-stone-700 mb-1">
                   Local File Path or Hugging Face Dataset ID
@@ -517,6 +614,8 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
               {customDataset.trim() && (
                 <DatasetPreview
                   key={datasetKey}
+                  modelId={modelId}
+                  device={device}
                   onValidationChange={(valid) => setValidatedDataset(valid ? datasetKey : null)}
                   input={{
                     source: customDataset.trim(),
