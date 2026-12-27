@@ -14,9 +14,11 @@ import {
   QuantizeExportResponse,
 } from '../types';
 import {
-  exportQuantizedCheckpoint,
+  cancelExportTask,
   fetchExportOptions,
-  runPromptTest,
+  fetchExportTaskStatus,
+  startAsyncPromptTest,
+  startAsyncQuantizeExport,
 } from '../services/api';
 
 interface ExportAndTestPanelProps {
@@ -52,6 +54,8 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
   const [groupSize, setGroupSize] = useState<number>(128);
   const [calibrationDataset, setCalibrationDataset] = useState<string>('');
   const [exporting, setExporting] = useState<boolean>(false);
+  const [exportTaskId, setExportTaskId] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<string>('');
   const [exportError, setExportError] = useState<string | null>(null);
   const [latestExport, setLatestExport] = useState<QuantizeExportResponse | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -62,8 +66,18 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
   const [temperature, setTemperature] = useState<number>(0);
   const [includeBaseline, setIncludeBaseline] = useState<boolean>(true);
   const [testingPrompt, setTestingPrompt] = useState<boolean>(false);
+  const [promptTaskId, setPromptTaskId] = useState<string | null>(null);
+  const [promptProgress, setPromptProgress] = useState<string>('');
   const [promptError, setPromptError] = useState<string | null>(null);
   const [promptResult, setPromptResult] = useState<PromptTestResponse | null>(null);
+  const mountedRef = React.useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialOptions) return;
@@ -99,12 +113,35 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
     }).catch(() => {});
   };
 
+  const pollTask = async <T,>(
+    taskId: string,
+    onProgress: (msg: string) => void
+  ): Promise<T | null> => {
+    while (mountedRef.current) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      if (!mountedRef.current) return null;
+      const status = await fetchExportTaskStatus<T>(runId, taskId);
+      onProgress(status.progress_message || status.status);
+      if (status.status === 'completed') {
+        return status.result ?? null;
+      }
+      if (status.status === 'cancelled') {
+        return null;
+      }
+      if (status.status === 'failed') {
+        throw new Error(status.error || 'Background task failed.');
+      }
+    }
+    return null;
+  };
+
   const handleExport = async () => {
     setExporting(true);
     setExportError(null);
     setLatestExport(null);
+    setExportProgress('Starting export…');
     try {
-      const res = await exportQuantizedCheckpoint(runId, {
+      const task = await startAsyncQuantizeExport(runId, {
         method,
         bits,
         group_size: groupSize,
@@ -113,32 +150,58 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
         calibration_dataset: calibrationDataset.trim() || undefined,
         verify_smoke: true,
       });
-      setLatestExport(res);
-      const refreshed = await fetchExportOptions(runId).catch(() => null);
-      if (refreshed) setOptions(refreshed);
+      setExportTaskId(task.task_id);
+      setExportProgress(task.progress_message);
+      const res = await pollTask<QuantizeExportResponse>(task.task_id, (msg) => {
+        if (mountedRef.current) setExportProgress(msg);
+      });
+      if (res && mountedRef.current) {
+        setLatestExport(res);
+        const refreshed = await fetchExportOptions(runId).catch(() => null);
+        if (refreshed && mountedRef.current) setOptions(refreshed);
+      }
     } catch (err: any) {
-      setExportError(err.message || 'Quantized export failed.');
+      if (mountedRef.current) setExportError(err.message || 'Quantized export failed.');
     } finally {
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+        setExportTaskId(null);
+        setExportProgress('');
+      }
     }
   };
 
   const handleRunPrompt = async () => {
     setTestingPrompt(true);
     setPromptError(null);
+    setPromptProgress('Starting prompt check…');
     try {
-      const res = await runPromptTest(runId, {
+      const task = await startAsyncPromptTest(runId, {
         prompt: prompt.trim(),
         max_new_tokens: maxNewTokens,
         temperature,
         include_baseline: includeBaseline,
       });
-      setPromptResult(res);
+      setPromptTaskId(task.task_id);
+      setPromptProgress(task.progress_message);
+      const res = await pollTask<PromptTestResponse>(task.task_id, (msg) => {
+        if (mountedRef.current) setPromptProgress(msg);
+      });
+      if (res && mountedRef.current) setPromptResult(res);
     } catch (err: any) {
-      setPromptError(err.message || 'Prompt test failed.');
+      if (mountedRef.current) setPromptError(err.message || 'Prompt test failed.');
     } finally {
-      setTestingPrompt(false);
+      if (mountedRef.current) {
+        setTestingPrompt(false);
+        setPromptTaskId(null);
+        setPromptProgress('');
+      }
     }
+  };
+
+  const handleCancelTask = async (taskId: string | null) => {
+    if (!taskId) return;
+    await cancelExportTask(runId, taskId).catch(() => {});
   };
 
   const renderSnippets = (prefix: string, snippets?: Record<string, string>) => {
@@ -323,7 +386,7 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="button"
                   disabled={exporting || !options.checkpoint_available || !selectedMethodInfo.available}
@@ -331,8 +394,17 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
                   className="inline-flex items-center gap-1.5 bg-sage-700 hover:bg-sage-800 text-white text-xs font-semibold px-4 py-2 rounded-xl disabled:opacity-40"
                 >
                   <Package className="w-3.5 h-3.5" />
-                  <span>{exporting ? 'Exporting…' : `Export as ${selectedMethodInfo.label}`}</span>
+                  <span>{exporting ? (exportProgress || 'Exporting…') : `Export as ${selectedMethodInfo.label}`}</span>
                 </button>
+                {exporting && exportTaskId && (
+                  <button
+                    type="button"
+                    onClick={() => handleCancelTask(exportTaskId)}
+                    className="inline-flex items-center gap-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold px-3 py-2 rounded-xl"
+                  >
+                    Cancel Export
+                  </button>
+                )}
                 {!options.checkpoint_available && (
                   <span className="text-xs text-stone-500">No saved checkpoint found on disk for this run.</span>
                 )}
@@ -434,15 +506,26 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
               />
               <span>Compare against baseline</span>
             </label>
-            <button
-              type="button"
-              disabled={testingPrompt || !prompt.trim() || !options?.checkpoint_available}
-              onClick={handleRunPrompt}
-              className="inline-flex items-center gap-1.5 bg-sage-700 hover:bg-sage-800 text-white text-xs font-semibold px-4 py-2 rounded-xl disabled:opacity-40 ml-auto"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>{testingPrompt ? 'Generating…' : 'Run Prompt Check'}</span>
-            </button>
+            <div className="flex items-center gap-2 ml-auto">
+              {testingPrompt && promptTaskId && (
+                <button
+                  type="button"
+                  onClick={() => handleCancelTask(promptTaskId)}
+                  className="inline-flex items-center gap-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold px-3 py-2 rounded-xl"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={testingPrompt || !prompt.trim() || !options?.checkpoint_available}
+                onClick={handleRunPrompt}
+                className="inline-flex items-center gap-1.5 bg-sage-700 hover:bg-sage-800 text-white text-xs font-semibold px-4 py-2 rounded-xl disabled:opacity-40"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{testingPrompt ? (promptProgress || 'Generating…') : 'Run Prompt Check'}</span>
+              </button>
+            </div>
           </div>
 
           {promptError && (

@@ -32,6 +32,7 @@ from prunequest.studio.schemas import (
 )
 from prunequest.studio.security import sanitize_sensitive_data, validate_safe_path
 from prunequest.studio.workers import JobManager
+from prunequest.studio.workers.export_tasks import ExportTaskConflictError, ExportTaskManager
 
 router = APIRouter(prefix="/api/v1/runs", tags=["export"])
 
@@ -200,6 +201,12 @@ def _ensure_no_active_job(mgr: JobManager, target_job: Any = None) -> None:
         raise HTTPException(
             status_code=409,
             detail=f"GPU busy: optimization run '{active.run_id}' is currently {active.status}.",
+        )
+    active_task = ExportTaskManager().get_active_task()
+    if active_task is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"GPU busy: {active_task.kind} task '{active_task.task_id}' is currently {active_task.status}.",
         )
 
 
@@ -491,3 +498,188 @@ def run_prompt_test(run_id: str, req: PromptTestRequest):
         pruned=pruned_res,
         baseline=baseline_res,
     )
+
+
+@router.post("/{run_id}/export/quantize/async", status_code=202)
+def start_async_quantize_export(run_id: str, req: QuantizeExportRequest):
+    """Starts a cancellable background quantization export task (#224)."""
+    mgr = JobManager()
+    run_dir, job = _resolve_run(mgr, run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    _ensure_no_active_job(mgr, job)
+
+    if req.gguf_outtype not in ALLOWED_GGUF_OUTTYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported gguf_outtype '{req.gguf_outtype}'. Allowed: {', '.join(ALLOWED_GGUF_OUTTYPES)}",
+        )
+    if not _DEVICE_RE.match(req.device.strip().lower()):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported device '{req.device}'. Use auto, cpu, mps, or cuda[:index].",
+        )
+
+    recorded_checkpoint, _ = _resolve_run_metadata(run_dir, job)
+    checkpoint_path = _resolve_checkpoint_path(run_dir, mgr.runs_root, recorded_checkpoint, req.checkpoint_path)
+    subdir_name = f"gguf-{req.gguf_outtype}" if req.method == "gguf" else req.method
+    safe_output_dir = validate_safe_path(str(run_dir / "exports" / "quantized" / subdir_name), str(run_dir))
+
+    def _run(set_progress, is_cancelled):
+        if is_cancelled():
+            return {}
+        set_progress(f"Exporting {req.method.upper()} artifact…")
+        resolved_device = _resolve_device(req.device)
+        cfg = QuantizationConfig(
+            method=req.method,
+            bits=req.bits,
+            group_size=req.group_size,
+            compute_dtype=req.compute_dtype,
+            calibration_dataset=req.calibration_dataset,
+            gguf_outtype=req.gguf_outtype,
+            verify_smoke=req.verify_smoke,
+        )
+        result = QuantizedExporter.export_quantized(
+            checkpoint_dir=str(checkpoint_path),
+            output_dir=safe_output_dir,
+            config=cfg,
+            device=resolved_device,
+        )
+        return QuantizeExportResponse(
+            run_id=run_id,
+            method=result.method,
+            output_path=result.output_path,
+            metadata_path=result.metadata_path,
+            smoke_passed=result.smoke_passed,
+            smoke_message=str(sanitize_sensitive_data(result.smoke_message)),
+            snippets=_build_runtime_snippets(result.method, result.output_path, run_id),
+        ).model_dump()
+
+    try:
+        task = ExportTaskManager().start_task(
+            run_id=run_id,
+            kind="quantize",
+            runner=_run,
+            initial_message=f"Queued {req.method.upper()} export",
+        )
+    except ExportTaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return task.to_dict()
+
+
+@router.post("/{run_id}/prompt-test/async", status_code=202)
+def start_async_prompt_test(run_id: str, req: PromptTestRequest):
+    """Starts a cancellable background baseline-vs-pruned prompt smoke test (#224)."""
+    mgr = JobManager()
+    run_dir, job = _resolve_run(mgr, run_id)
+    if run_dir is None or not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    _ensure_no_active_job(mgr, job)
+
+    clean_prompt = req.prompt.strip()
+    if not clean_prompt:
+        raise HTTPException(status_code=400, detail="Prompt must not be empty.")
+    if not _DEVICE_RE.match(req.device.strip().lower()):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported device '{req.device}'. Use auto, cpu, mps, or cuda[:index].",
+        )
+
+    recorded_checkpoint, model_id = _resolve_run_metadata(run_dir, job)
+    checkpoint_path = _resolve_checkpoint_path(run_dir, mgr.runs_root, recorded_checkpoint, None)
+
+    def _run(set_progress, is_cancelled):
+        set_progress("Generating pruned checkpoint output…")
+        try:
+            pruned_raw = _generate_with_hf(
+                model_ref=str(checkpoint_path),
+                prompt=clean_prompt,
+                max_new_tokens=req.max_new_tokens,
+                temperature=req.temperature,
+                device=req.device,
+            )
+            pruned_res = PromptTestResult(
+                model_ref=str(pruned_raw["model_ref"]),
+                output_text=str(sanitize_sensitive_data(pruned_raw["output_text"])),
+                latency_ms=float(pruned_raw["latency_ms"]),
+                tokens_generated=int(pruned_raw["tokens_generated"]),
+                tokens_per_sec=float(pruned_raw["tokens_per_sec"]),
+                error=str(sanitize_sensitive_data(pruned_raw["error"])) if pruned_raw.get("error") else None,
+            )
+        except Exception as exc:
+            pruned_res = PromptTestResult(
+                model_ref=str(checkpoint_path),
+                output_text="",
+                latency_ms=0.0,
+                tokens_generated=0,
+                tokens_per_sec=0.0,
+                error=str(sanitize_sensitive_data(str(exc))),
+            )
+
+        if is_cancelled():
+            return {}
+
+        baseline_res: Optional[PromptTestResult] = None
+        if req.include_baseline and model_id:
+            set_progress("Generating baseline model output…")
+            try:
+                base_raw = _generate_with_hf(
+                    model_ref=model_id,
+                    prompt=clean_prompt,
+                    max_new_tokens=req.max_new_tokens,
+                    temperature=req.temperature,
+                    device=req.device,
+                )
+                baseline_res = PromptTestResult(
+                    model_ref=str(base_raw["model_ref"]),
+                    output_text=str(sanitize_sensitive_data(base_raw["output_text"])),
+                    latency_ms=float(base_raw["latency_ms"]),
+                    tokens_generated=int(base_raw["tokens_generated"]),
+                    tokens_per_sec=float(base_raw["tokens_per_sec"]),
+                    error=str(sanitize_sensitive_data(base_raw["error"])) if base_raw.get("error") else None,
+                )
+            except Exception as exc:
+                baseline_res = PromptTestResult(
+                    model_ref=model_id,
+                    output_text="",
+                    latency_ms=0.0,
+                    tokens_generated=0,
+                    tokens_per_sec=0.0,
+                    error=str(sanitize_sensitive_data(str(exc))),
+                )
+
+        return PromptTestResponse(
+            run_id=run_id,
+            prompt=clean_prompt,
+            pruned=pruned_res,
+            baseline=baseline_res,
+        ).model_dump()
+
+    try:
+        task = ExportTaskManager().start_task(
+            run_id=run_id,
+            kind="prompt_test",
+            runner=_run,
+            initial_message="Queued prompt smoke test",
+        )
+    except ExportTaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return task.to_dict()
+
+
+@router.get("/{run_id}/tasks/{task_id}")
+def get_export_task_status(run_id: str, task_id: str):
+    """Returns current status, progress message, and result/error for a background task."""
+    task = ExportTaskManager().get_task(task_id, run_id=run_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found for run '{run_id}'.")
+    return task.to_dict()
+
+
+@router.post("/{run_id}/tasks/{task_id}/cancel")
+def cancel_export_task(run_id: str, task_id: str):
+    """Requests cooperative cancellation for a background export or prompt-test task."""
+    task = ExportTaskManager().cancel_task(task_id, run_id=run_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found for run '{run_id}'.")
+    return task.to_dict()

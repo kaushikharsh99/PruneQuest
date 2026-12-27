@@ -265,6 +265,77 @@ export async function runPromptTest(
   return res.json();
 }
 
+export interface BackgroundTaskResponse<T = any> {
+  task_id: string;
+  run_id: string;
+  kind: 'quantize' | 'prompt_test';
+  status: 'pending' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
+  progress_message: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  result?: T | null;
+  error?: string | null;
+}
+
+export async function startAsyncQuantizeExport(
+  runId: string,
+  payload: QuantizeExportRequest
+): Promise<BackgroundTaskResponse<QuantizeExportResponse>> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/export/quantize/async`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to start quantized export');
+  }
+  return res.json();
+}
+
+export async function startAsyncPromptTest(
+  runId: string,
+  payload: PromptTestRequest
+): Promise<BackgroundTaskResponse<PromptTestResponse>> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/prompt-test/async`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to start prompt test');
+  }
+  return res.json();
+}
+
+export async function fetchExportTaskStatus<T = any>(
+  runId: string,
+  taskId: string,
+  signal?: AbortSignal
+): Promise<BackgroundTaskResponse<T>> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}`, {
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to check task status');
+  }
+  return res.json();
+}
+
+export async function cancelExportTask(runId: string, taskId: string): Promise<BackgroundTaskResponse> {
+  const res = await fetch(`${BASE_URL}/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to cancel task');
+  }
+  return res.json();
+}
+
 export async function fetchRecipes(): Promise<PruningRecipe[]> {
   const res = await fetch(`${BASE_URL}/models/recipes`);
   if (!res.ok) throw new Error('Failed to fetch recipe gallery');
