@@ -1031,14 +1031,19 @@ def export(
 def recover_cmd(
     checkpoint: str = typer.Option(..., "--checkpoint", help="Path to a pruned Hugging Face checkpoint directory"),
     output: str = typer.Option(..., "--output", "-o", help="Final recovered checkpoint directory (new or empty)"),
-    teacher: Optional[str] = typer.Option(None, "--teacher", help="Teacher model path or Hugging Face ID; required for distillation"),
+    teacher: Optional[str] = typer.Option(None, "--teacher", help="Distillation teacher or unpruned preference reference (path or Hugging Face ID)"),
     dataset: Optional[str] = typer.Option(None, "--dataset", help="Training dataset path or ID; split-aware sources use train"),
     benchmark: Optional[str] = typer.Option(
         None, "--benchmark",
         help="Recovery benchmark, or evaluation benchmark with --dataset. Native splits are checked for prompt overlap even without --eval-retention.",
     ),
-    method: str = typer.Option("lora", "--method", help="Recovery method: lora | distillation"),
-    steps: int = typer.Option(20, "--steps", min=1, help="Maximum recovery training steps"),
+    method: str = typer.Option("lora", "--method", help="Recovery method: lora | distillation | dpo"),
+    steps: int = typer.Option(20, "--steps", min=1, help="Maximum training steps or preference sampling attempts"),
+    num_generations: int = typer.Option(4, "--num-generations", min=2, help="Student completions per preference prompt"),
+    max_new_tokens: int = typer.Option(64, "--max-new-tokens", min=1, help="Generated tokens per preference completion"),
+    max_length: int = typer.Option(256, "--max-length", min=1, help="Maximum sequence length including the prompt"),
+    beta: float = typer.Option(0.1, "--beta", help="Positive preference regularization coefficient"),
+    seed: int = typer.Option(42, "--seed", min=0, help="Preference sampling seed (benchmark partitions keep their own seed)"),
     lr: float = typer.Option(2e-4, "--lr", min=0, help="Positive learning rate"),
     lora_r: int = typer.Option(8, "--lora-r", min=1, help="LoRA rank"),
     lora_alpha: int = typer.Option(16, "--lora-alpha", min=1, help="LoRA alpha"),
@@ -1054,6 +1059,8 @@ def recover_cmd(
     try:
         config = RecoveryConfig(
             enabled=True, method=method, max_steps=steps, learning_rate=lr,
+            num_generations=num_generations, max_new_tokens=max_new_tokens,
+            max_length=max_length, beta=beta, seed=seed,
             lora_r=lora_r, lora_alpha=lora_alpha, distill_temperature=distill_temperature,
         )
         summary = recover_checkpoint(
@@ -1068,6 +1075,8 @@ def recover_cmd(
     table.add_column("Property", style="cyan")
     table.add_column("Value")
     table.add_row("Checkpoint", summary["output"])
+    if "attempts" in summary:
+        table.add_row("Sampling attempts", str(summary["attempts"]))
     table.add_row("Method / backend", f"{summary['method']} / {summary['training_backend']}")
     table.add_row("Steps completed", str(summary["steps_completed"]))
     table.add_row("Loss (first / last step)", f"{summary['initial_loss']:.4f} / {summary['final_loss']:.4f}")

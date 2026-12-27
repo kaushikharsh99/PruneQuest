@@ -161,7 +161,10 @@ reported only when the checkpoint provenance or its associated pruning run provi
 a comparable saved baseline and evaluation configuration; otherwise the benchmark
 score and reason for unavailable retention are recorded. See the
 [recovery quickstart](docs/quickstart.md#standalone-recovery)
-for data selection and distillation behavior.
+for data selection and distillation behavior. Standalone `recover --method dpo`
+can also train on student completions ranked by a native answer verifier.
+See [preference recovery](docs/quickstart.md#preference-recovery) for the reference
+model, generation budget and memory requirements.
 
 ### Python API
 

@@ -80,8 +80,9 @@ Used by `prunequest datasets {inspect,preview,validate}`, `prunequest optimize -
 ## 6. Recovery & post-pruning quantization
 
 - **Recovery (`src/prunequest/recovery/trainer.py`)**:
-  - `RecoveryConfig`: `method` (`"lora"` or `"distillation"`), `max_steps`, `learning_rate`, `batch_size`, `max_length`, LoRA hyperparams (`lora_r`, `lora_alpha`, `lora_dropout`, `target_modules`), distillation hyperparams (`distill_temperature`, `distill_alpha`).
-  - Uses `peft` (`LoraConfig` + `get_peft_model` + `merge_and_unload`) when installed; falls back to updating all parameters if `peft` is unavailable.
+  - `RecoveryConfig` controls training budgets and adapter settings. Standalone `recover` supports `lora`, `distillation` and `dpo`. The optimizer supports `lora` and `distillation`.
+  - Standalone LoRA and preference methods require matching PEFT targets and merge the adapter before export. Distillation can also train full model weights.
+  - Preference recovery validates native splits before loading weights. `rollouts.py` samples from the student, `verifiers.py` grades completion text, and `preferences.py` compares the sampled token IDs under the student and frozen reference. See [preference recovery](quickstart.md#preference-recovery) for budget and metric semantics.
   - `"distillation"` requires a `teacher_model` and blends cross-entropy loss with masked token-level KL divergence scaled by $T^2$.
 - **Quantization (`src/prunequest/export/quantize.py`)**:
   - `QuantizedExporter.export_quantized()` supports `bnb-4bit`, `bnb-8bit` (`[quantization]` extra), `gptq` (`auto-gptq` or `gptqmodel`), `awq` (`autoawq`), and `gguf` (via `convert_hf_to_gguf.py` on `PATH` or `PRUNEQUEST_GGUF_CONVERTER`).

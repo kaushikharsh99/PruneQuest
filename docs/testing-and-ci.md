@@ -31,6 +31,7 @@ Runs on pushes and PRs to `main`:
 | --- | --- | --- |
 | `lint` | 3.11 | `ruff check .` |
 | `core-tests` | 3.10, 3.11, 3.12 | `pytest tests/unit` (minimal `.[dev]`, no `lm-eval`) |
+| `recovery-tests` | 3.11 | Offline CPU recovery tests with `.[dev,recovery]`, including LoRA merge and reload |
 | `eval-tests` | 3.11 | `pytest tests/unit/test_lm_eval.py` (with `.[dev,eval]`) |
 | `flap-tests` | 3.11 | `pytest tests/flap` |
 | `sweep-tests` | 3.11 | `pytest tests/sweep` |

@@ -1,4 +1,4 @@
-"""Post-pruning recovery fine-tuning (LoRA and logit distillation)."""
+"""Post-pruning recovery with supervised, distillation and preference objectives."""
 
 from prunequest.recovery.trainer import RecoveryConfig, RecoveryResult, RecoveryTrainer
 

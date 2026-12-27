@@ -1,15 +1,19 @@
 """
-Post-pruning recovery fine-tuning using LoRA (with merge_and_unload) and optional
-teacher-student KL logit distillation.
+Post-pruning recovery with supervised, distillation and preference objectives.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 import torch
 import torch.nn.functional as F
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from transformers import PreTrainedModel, PreTrainedTokenizer
+
+from prunequest.recovery.preferences import PreferenceTask, train_preferences
+
+PREFERENCE_METHODS = ("dpo",)
+RECOVERY_METHODS = ("lora", "distillation", *PREFERENCE_METHODS)
 
 try:
     from peft import LoraConfig, TaskType, get_peft_model
@@ -22,15 +26,20 @@ class RecoveryConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
-    method: str = "lora"  # "lora" or "distillation"
+    method: str = "lora"
 
     @field_validator("method")
     @classmethod
     def validate_method(cls, v: str) -> str:
         clean = v.strip().lower()
-        if clean not in ("lora", "distillation"):
-            raise ValueError(f"Unsupported recovery method '{v}'. Supported: lora, distillation")
+        if clean not in RECOVERY_METHODS:
+            raise ValueError(f"Unsupported recovery method '{v}'. Supported: {', '.join(RECOVERY_METHODS)}")
         return clean
+
+    @property
+    def is_preference(self) -> bool:
+        return self.method in PREFERENCE_METHODS
+
     max_steps: int = Field(default=20, gt=0)
     learning_rate: float = Field(default=2e-4, gt=0.0)
     batch_size: int = Field(default=1, gt=0)
@@ -43,6 +52,10 @@ class RecoveryConfig(BaseModel):
     )
     distill_temperature: float = Field(default=2.0, gt=0.0)
     distill_alpha: float = Field(default=0.5, ge=0.0, le=1.0)
+    num_generations: int = Field(default=4, ge=2)
+    max_new_tokens: int = Field(default=64, gt=0)
+    beta: float = Field(default=0.1, gt=0.0, allow_inf_nan=False)
+    seed: int = Field(default=42, ge=0, lt=2**63)
 
 
 @dataclass
@@ -55,10 +68,11 @@ class RecoveryResult:
     merged: bool
     pre_recovery_retention_pct: Optional[float] = None
     post_recovery_retention_pct: Optional[float] = None
+    step_metrics: List[dict] = field(default_factory=list)
 
 
 class RecoveryTrainer:
-    """Budget-bounded post-pruning recovery trainer using LoRA and/or logit distillation."""
+    """Budget-bounded post-pruning recovery with shared adapter setup and merge."""
 
     @staticmethod
     def _sample_to_text(sample: Any) -> str:
@@ -91,15 +105,22 @@ class RecoveryTrainer:
         config: RecoveryConfig,
         teacher_model: Optional[PreTrainedModel] = None,
         device: str = "cpu",
+        preference_task: PreferenceTask | None = None,
     ) -> RecoveryResult:
         if not samples:
             raise ValueError("Recovery requires at least one sample in the recovery/calibration split.")
-        if config.method == "distillation" and teacher_model is None:
-            raise ValueError("Recovery method 'distillation' requires a teacher_model.")
-
-        texts = [cls._sample_to_text(s) for s in samples if cls._sample_to_text(s)]
-        if not texts:
-            raise ValueError("No non-empty text samples available for recovery.")
+        if config.method != "lora" and teacher_model is None:
+            raise ValueError(f"Recovery method '{config.method}' requires a teacher_model.")
+        targets = cls._matching_target_modules(model, config.target_modules) if PEFT_AVAILABLE else []
+        if config.is_preference:
+            if teacher_model is model or preference_task is None:
+                raise ValueError("Preference recovery requires a distinct reference and a verified benchmark task.")
+            if not targets:
+                raise ValueError("Preference recovery requires PEFT and matching LoRA target modules.")
+        else:
+            texts = [text for sample in samples if (text := cls._sample_to_text(sample))]
+            if not texts:
+                raise ValueError("No non-empty text samples available for recovery.")
 
         pad_token = getattr(tokenizer, "pad_token", None) or getattr(tokenizer, "eos_token", None)
         if pad_token is not None and getattr(tokenizer, "pad_token", None) is None:
@@ -107,16 +128,20 @@ class RecoveryTrainer:
 
         merged = False
         working_model = model
-        if PEFT_AVAILABLE:
-            targets = cls._matching_target_modules(model, config.target_modules)
-            if targets:
-                lora_cfg = LoraConfig(
-                    task_type=TaskType.CAUSAL_LM,
-                    r=config.lora_r,
-                    lora_alpha=config.lora_alpha,
-                    lora_dropout=config.lora_dropout,
-                    target_modules=targets,
-                )
+        if targets:
+            lora_cfg = LoraConfig(
+                task_type=TaskType.CAUSAL_LM,
+                r=config.lora_r,
+                lora_alpha=config.lora_alpha,
+                lora_dropout=config.lora_dropout,
+                target_modules=targets,
+            )
+            if config.is_preference:
+                # Seed adapter initialization without disturbing the caller's CPU RNG.
+                with torch.random.fork_rng(devices=[]):
+                    torch.random.default_generator.manual_seed(config.seed)
+                    working_model = get_peft_model(model, lora_cfg)
+            else:
                 working_model = get_peft_model(model, lora_cfg)
 
         working_model.to(device)
@@ -127,12 +152,35 @@ class RecoveryTrainer:
 
         trainable_params = [p for p in working_model.parameters() if p.requires_grad]
         if not trainable_params:
+            if config.is_preference:
+                raise ValueError("Preference recovery requires trainable LoRA parameters.")
             for p in working_model.parameters():
                 p.requires_grad_(True)
             trainable_params = list(working_model.parameters())
 
         optimizer = torch.optim.AdamW(trainable_params, lr=config.learning_rate)
 
+        metrics = []
+        if config.is_preference:
+            losses, metrics = train_preferences(
+                working_model, teacher_model, tokenizer, samples, preference_task, config, optimizer, device,
+            )
+        else:
+            losses = cls._train_supervised(working_model, teacher_model, tokenizer, texts, config, optimizer, device)
+
+        working_model.eval()
+        if PEFT_AVAILABLE and hasattr(working_model, "merge_and_unload"):
+            working_model = working_model.merge_and_unload()
+            merged = True
+
+        return RecoveryResult(
+            model=working_model, steps_completed=len(losses),
+            initial_loss=losses[0], final_loss=losses[-1],
+            method=config.method, merged=merged, step_metrics=metrics,
+        )
+
+    @staticmethod
+    def _train_supervised(working_model, teacher_model, tokenizer, texts, config, optimizer, device):
         losses: List[float] = []
         bs = max(1, config.batch_size)
         for step in range(config.max_steps):
@@ -173,16 +221,4 @@ class RecoveryTrainer:
             optimizer.step()
             losses.append(float(loss.detach().item()))
 
-        working_model.eval()
-        if PEFT_AVAILABLE and hasattr(working_model, "merge_and_unload"):
-            working_model = working_model.merge_and_unload()
-            merged = True
-
-        return RecoveryResult(
-            model=working_model,
-            steps_completed=len(losses),
-            initial_loss=losses[0] if losses else 0.0,
-            final_loss=losses[-1] if losses else 0.0,
-            method=config.method,
-            merged=merged,
-        )
+        return losses

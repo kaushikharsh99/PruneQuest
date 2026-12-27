@@ -96,6 +96,42 @@ that original baseline protocol even when moved out of the run. Detached checkpo
 without a recorded protocol, or incomplete baseline records, still produce an
 evaluation score with retention marked unavailable in the output and provenance.
 
+### Preference recovery
+
+With the `recovery` extra installed, use a pruned student, its original unpruned
+checkpoint as a frozen reference, and a native benchmark. Both models must fit on
+the same device alongside the sampled batch, gradients and optimizer state.
+Use compatible tokenizers and vocabulary sizes. The caller is responsible for
+supplying the original checkpoint.
+
+```bash
+prunequest recover --method dpo --checkpoint ./pruned --teacher ./original \
+  --output ./recovered-dpo --benchmark gsm8k --steps 20 --num-generations 4 \
+  --max-new-tokens 256 --max-length 1024 --beta 0.1 --seed 42
+```
+
+Each attempt samples a fresh group of completions from the student for one
+training prompt. The native evaluator gives each completion a binary reward for
+its final answer. Intermediate reasoning is ungraded. Use GSM8K or a native YAML
+spec with a higher-is-better answer metric. Separate training files, perplexity,
+LM-Eval and `optimize --recover` are unsupported for preference training.
+
+**DPO** pairs the highest and lowest rewards within a prompt, taking the first
+occurrence on ties. It applies the [DPO objective](https://arxiv.org/html/2305.18290v3)
+to the difference in completion log probabilities relative to the frozen reference.
+`--beta` scales this margin. Sampled KL is a diagnostic for DPO.
+
+Sampling uses temperature 1 without top-k or nucleus filtering. The first EOS
+counts toward the completion. The prompt and generation budget must fit within
+`--max-length` and both model context windows. The sampling seed leaves the
+benchmark's partition seed unchanged. Larger groups increase peak memory.
+
+`--steps` bounds attempts. An all-tied group skips the update. If all attempts
+tie, recovery exits without exporting a checkpoint. Check the answer format or
+increase the generation budget. On success, `provenance.json` includes
+`recovery.attempts`, `steps_completed` and `step_metrics` with rewards, token
+counts, skipped groups, and the loss, sampled KL and margin for each update.
+
 ## Other workflows
 
 ```bash

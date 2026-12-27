@@ -23,7 +23,9 @@ from prunequest.export.checkpoint import CheckpointExporter
 from prunequest.orchestrator.config_builder import AutoConfigBuilder
 from prunequest.orchestrator.hardware import HardwareInspector
 from prunequest.recovery import trainer
+from prunequest.recovery.preferences import PreferenceTask
 from prunequest.recovery.trainer import RecoveryConfig, RecoveryTrainer
+from prunequest.recovery.verifiers import build_verifier
 from prunequest.reporting.metrics import clean_gpu_memory
 from prunequest.runs import RunManager
 
@@ -219,7 +221,7 @@ def _validate_teacher(student, tokenizer, teacher, teacher_tokenizer):
         left = json.loads(tokenizer.backend_tokenizer.to_str())
         right = json.loads(teacher_tokenizer.backend_tokenizer.to_str())
         if any(left.get(key) != right.get(key) for key in ("model", "normalizer", "pre_tokenizer", "post_processor")):
-            raise ValueError("Teacher and student tokenization rules must match for logit distillation.")
+            raise ValueError("Teacher and student tokenization rules must match for recovery.")
     student_vocab = student.get_output_embeddings().weight.shape[0]
     teacher_vocab = teacher.get_output_embeddings().weight.shape[0]
     max_id = max(tokenizer.get_vocab().values())
@@ -251,17 +253,24 @@ def recover_checkpoint(
         raise ValueError("--output must not overlap the source checkpoint.")
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise ValueError("--output must be a new or empty directory.")
-    if config.method not in ("lora", "distillation"):
-        raise ValueError("--method must be lora or distillation.")
+    if config.method not in trainer.RECOVERY_METHODS:
+        raise ValueError(f"Unsupported recovery method '{config.method}'.")
     if not math.isfinite(config.learning_rate) or not math.isfinite(config.distill_temperature):
         raise ValueError("Learning rate and distillation temperature must be finite.")
-    if (config.method == "distillation") != bool(teacher):
-        raise ValueError("--teacher is required for distillation and is only valid with --method distillation.")
+    if config.method == "lora" and teacher:
+        raise ValueError("--teacher is only valid for distillation or preference recovery.")
+    if config.method != "lora" and not teacher:
+        raise ValueError(f"--teacher is required for {config.method}.")
+    if config.is_preference:
+        if not benchmark or (dataset and dataset != benchmark):
+            raise ValueError("Preference recovery requires a native --benchmark without a separate --dataset.")
+        if Path(teacher).expanduser().resolve() == source:
+            raise ValueError("Use a separate unpruned --teacher checkpoint as the reference.")
     if not dataset and not benchmark:
         raise ValueError("Provide --dataset or --benchmark for recovery samples.")
     if eval_retention and not benchmark:
         raise ValueError("--eval-retention requires --benchmark.")
-    if config.method == "lora" and not trainer.PEFT_AVAILABLE:
+    if config.method != "distillation" and not trainer.PEFT_AVAILABLE:
         raise ValueError(
             'LoRA recovery requires PEFT. Install with pip install '
             '"prunequest[recovery] @ git+https://github.com/kaushikharsh99/PruneQuest.git".'
@@ -272,6 +281,10 @@ def recover_checkpoint(
     source_metadata = _read_metadata(source)
     baseline, protocol, baseline_reason = _baseline_context(source, benchmark, source_metadata)
     bench = _make_benchmark(benchmark, protocol) if benchmark else None
+    preference_task = None
+    if config.is_preference:
+        verifier = build_verifier(bench)
+        preference_task = PreferenceTask(bench.format_prompt, verifier)
     eval_split = None
     if eval_retention:
         eval_split = protocol["split"] if protocol else "dev"
@@ -298,7 +311,7 @@ def recover_checkpoint(
     try:
         model, tokenizer = _load_model(str(source), local_only=True)
         targets = RecoveryTrainer._matching_target_modules(model, config.target_modules) if trainer.PEFT_AVAILABLE else []
-        if config.method == "lora" and not targets:
+        if config.method != "distillation" and not targets:
             raise ValueError("No matching LoRA target modules in the checkpoint; recovery was not started.")
         backend = "lora" if targets else "full_fine_tuning"
         console.print(f"Recovery method: {config.method}; training backend: {backend}; device: {resolved_device}")
@@ -309,7 +322,7 @@ def recover_checkpoint(
             _validate_teacher(model, tokenizer, teacher_model, teacher_tokenizer)
         result = RecoveryTrainer.recover(
             model=model, tokenizer=tokenizer, samples=samples, config=config,
-            teacher_model=teacher_model, device=resolved_device,
+            teacher_model=teacher_model, device=resolved_device, preference_task=preference_task,
         )
         if backend == "lora" and not result.merged:
             raise RuntimeError("Recovery did not merge its LoRA adapters; refusing to export an adapter-only checkpoint.")
@@ -356,6 +369,11 @@ def recover_checkpoint(
                 "timestamp": datetime.now(timezone.utc).isoformat(), "prunequest_version": __version__,
             },
         }
+        if config.is_preference:
+            metadata["recovery"].update(
+                attempts=len(result.step_metrics), step_metrics=result.step_metrics,
+                verifier=bench.metric_name, reference_model=teacher,
+            )
         destination.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".prunequest-recovery-", dir=destination.parent) as staging:
             exported = CheckpointExporter.export_model(result.model, tokenizer, staging, "recovered", metadata)

@@ -141,6 +141,9 @@ class UnifiedOptimizer:
         console = console or Console()
         start_time = time.time()
 
+        if recover and recover_method.strip().lower() not in ("lora", "distillation"):
+            raise ValueError("Optimize supports lora or distillation. Use standalone recover for preference training.")
+
         if resume_run_id is not None and (not output or not resume or dry_run):
             raise ValueError("Resuming an identified run requires an output directory and resume mode.")
 
