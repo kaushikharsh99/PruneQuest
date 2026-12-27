@@ -2,11 +2,11 @@
 Hardware inspection, memory estimation, and auto-device selection for PruneQuest.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import shutil
-from typing import Optional
+from typing import Any, Dict, List, Optional
 import torch
 
 
@@ -21,6 +21,9 @@ class HardwareReport:
     free_disk_gb: float
     recommended_device: str
     is_cpu_only: bool
+    backend: str = "cpu"
+    mps_available: bool = False
+    available_devices: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class HardwareInspector:
@@ -85,7 +88,61 @@ class HardwareInspector:
         free_disk = shutil.disk_usage(check_path).free
         free_disk_gb = round(free_disk / (1024**3), 2)
 
-        # Device recommendation: CUDA if >= 2.0GB VRAM available, else CPU
+        # Detect accelerator backends without probing unselected CUDA devices
+        hip_ver = getattr(getattr(torch, "version", None), "hip", None)
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        mps_avail = bool(mps_backend is not None and mps_backend.is_available())
+        xpu_mod = getattr(torch, "xpu", None)
+        xpu_avail = bool(
+            xpu_mod is not None and callable(getattr(xpu_mod, "is_available", None)) and xpu_mod.is_available()
+        )
+
+        available_devices: List[Dict[str, Any]] = []
+        if cuda_avail and selected_index is not None:
+            backend = "rocm" if hip_ver else "cuda"
+            available_devices.append({
+                "id": f"cuda:{selected_index}",
+                "label": dev_name,
+                "backend": backend,
+                "vram_total_gb": total_vram,
+                "vram_free_gb": free_vram,
+            })
+        elif requested == "cpu":
+            backend = "cpu"
+        elif cuda_avail:
+            backend = "rocm" if hip_ver else "cuda"
+        elif mps_avail:
+            backend = "mps"
+            dev_name = "Apple Silicon (MPS)"
+            available_devices.append({
+                "id": "mps",
+                "label": dev_name,
+                "backend": "mps",
+                "vram_total_gb": total_ram,
+                "vram_free_gb": avail_ram,
+            })
+        elif xpu_avail:
+            backend = "xpu"
+            dev_name = "Intel XPU"
+            available_devices.append({
+                "id": "xpu",
+                "label": dev_name,
+                "backend": "xpu",
+                "vram_total_gb": 0.0,
+                "vram_free_gb": 0.0,
+            })
+        else:
+            backend = "cpu"
+
+        available_devices.append({
+            "id": "cpu",
+            "label": "CPU",
+            "backend": "cpu",
+            "vram_total_gb": total_ram,
+            "vram_free_gb": avail_ram,
+        })
+
+        # Device recommendation: CUDA/ROCm if >= 2.0GB VRAM available, else CPU
         rec_device = f"cuda:{selected_index}" if (selected_index is not None and free_vram >= 2.0) else "cpu"
 
         return HardwareReport(
@@ -97,8 +154,70 @@ class HardwareInspector:
             available_ram_gb=avail_ram,
             free_disk_gb=free_disk_gb,
             recommended_device=rec_device,
-            is_cpu_only=not cuda_avail,
+            is_cpu_only=not (cuda_avail or mps_avail or xpu_avail),
+            backend=backend,
+            mps_available=mps_avail,
+            available_devices=available_devices,
         )
+
+    @classmethod
+    def list_available_devices(cls, system_ram_gb: float = 0.0, available_ram_gb: float = 0.0) -> List[Dict[str, Any]]:
+        """Enumerates all visible accelerator devices for Studio hardware reporting."""
+        devices: List[Dict[str, Any]] = []
+        cuda_avail = torch.cuda.is_available()
+        hip_ver = getattr(getattr(torch, "version", None), "hip", None)
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        mps_avail = bool(mps_backend is not None and mps_backend.is_available())
+        xpu_mod = getattr(torch, "xpu", None)
+        xpu_avail = bool(
+            xpu_mod is not None and callable(getattr(xpu_mod, "is_available", None)) and xpu_mod.is_available()
+        )
+        if cuda_avail:
+            gpu_backend = "rocm" if hip_ver else "cuda"
+            try:
+                count = torch.cuda.device_count()
+            except Exception:
+                count = 0
+            for idx in range(count):
+                g_name, g_free, g_total = f"GPU {idx}", 0.0, 0.0
+                try:
+                    g_name = torch.cuda.get_device_name(idx)
+                    f_b, t_b = torch.cuda.mem_get_info(idx)
+                    g_free = round(f_b / (1024**3), 2)
+                    g_total = round(t_b / (1024**3), 2)
+                except Exception:
+                    pass
+                devices.append({
+                    "id": f"cuda:{idx}",
+                    "label": g_name,
+                    "backend": gpu_backend,
+                    "vram_total_gb": g_total,
+                    "vram_free_gb": g_free,
+                })
+        elif mps_avail:
+            devices.append({
+                "id": "mps",
+                "label": "Apple Silicon (MPS)",
+                "backend": "mps",
+                "vram_total_gb": system_ram_gb,
+                "vram_free_gb": available_ram_gb,
+            })
+        elif xpu_avail:
+            devices.append({
+                "id": "xpu",
+                "label": "Intel XPU",
+                "backend": "xpu",
+                "vram_total_gb": 0.0,
+                "vram_free_gb": 0.0,
+            })
+        devices.append({
+            "id": "cpu",
+            "label": "CPU",
+            "backend": "cpu",
+            "vram_total_gb": system_ram_gb,
+            "vram_free_gb": available_ram_gb,
+        })
+        return devices
 
     @classmethod
     def resolve_device(cls, requested_device: Optional[str] = None) -> str:

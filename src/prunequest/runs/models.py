@@ -20,6 +20,8 @@ class RunSummary:
     resumable: bool
     run_dir: str
     retention_target_pct: Optional[float] = None
+    baseline_accuracy: Optional[float] = None
+    zero_baseline: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

@@ -67,12 +67,14 @@ def test_sensitive_data_sanitization():
         "model_id": "meta-llama/Llama-3.2-1B",
         "hf_token": "hf_secret_12345",
         "user_api_key": "secret_key_abc",
+        "tokens_generated": 42,
         "nested": {"access_token": "bearer_999", "samples": 100},
     }
     cleaned = sanitize_sensitive_data(raw)
     assert cleaned["model_id"] == "meta-llama/Llama-3.2-1B"
     assert cleaned["hf_token"] == "[REDACTED]"
     assert cleaned["user_api_key"] == "[REDACTED]"
+    assert cleaned["tokens_generated"] == 42
     assert cleaned["nested"]["access_token"] == "[REDACTED]"
     assert cleaned["nested"]["samples"] == 100
 

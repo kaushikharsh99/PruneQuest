@@ -34,6 +34,8 @@ class StrategyResolver:
         cls,
         model_id_or_path: str,
         requested_strategy: PruningStrategy = PruningStrategy.AUTO,
+        *,
+        revision: str | None = None,
     ) -> Tuple[PruningStrategy, str, ModelInspectionReport]:
         """
         Resolves the pruning strategy.
@@ -41,7 +43,7 @@ class StrategyResolver:
         Returns:
             Tuple of (resolved_strategy, rationale, inspection_report)
         """
-        report = ModelInspector.inspect(model_id_or_path)
+        report = ModelInspector.inspect(model_id_or_path, revision=revision)
         desc = report.descriptor
 
         # 1. Reject unsupported architectures (MoE, Quantized, Multimodal)

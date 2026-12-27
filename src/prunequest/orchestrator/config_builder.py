@@ -101,6 +101,8 @@ class AutoConfigBuilder:
         metric: Optional[str] = None,
         calibration_dataset: Optional[str] = None,
         resolved_strategy: Optional[PruningStrategy] = None,
+        split: Optional[str] = None,
+        model_revision: Optional[str] = None,
     ) -> tuple[Any, PruningStrategy, PresetConfig, str, str]:
         """
         Builds and returns the concrete configuration object along with metadata.
@@ -129,6 +131,7 @@ class AutoConfigBuilder:
                 explicit_input=input_column,
                 explicit_target=target_column,
                 explicit_metric=metric,
+                split=split,
             )
             resolved_src = DatasetSourceResolver.resolve(dataset)
             clean_name = os.path.basename(dataset).split(".")[0] or "custom_dataset"
@@ -154,7 +157,8 @@ class AutoConfigBuilder:
         if isinstance(strategy, str):
             strategy = PruningStrategy(strategy.lower())
         if resolved_strategy is None:
-            resolved_strategy, _, _ = StrategyResolver.resolve(model_id, strategy)
+            clean_revision = model_revision.strip() if isinstance(model_revision, str) and model_revision.strip() else None
+            resolved_strategy, _, _ = StrategyResolver.resolve(model_id, strategy, revision=clean_revision)
         search_limit, evaluation_batch_size = cls.search_limits(resolved_strategy, preset_cfg, max_iterations, batch_size)
 
         # Build strategy-specific configuration

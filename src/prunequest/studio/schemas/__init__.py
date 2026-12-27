@@ -6,6 +6,14 @@ from typing import Optional, List, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 
+class SystemDeviceInfo(BaseModel):
+    id: str
+    label: str
+    backend: str
+    vram_total_gb: float = 0.0
+    vram_free_gb: float = 0.0
+
+
 class SystemInfoResponse(BaseModel):
     os_name: str
     python_version: str
@@ -17,6 +25,10 @@ class SystemInfoResponse(BaseModel):
     ram_total_gb: float
     ram_free_gb: float
     cpu_cores: int
+    backend: str = "cpu"
+    mps_available: bool = False
+    free_disk_gb: float = 0.0
+    available_devices: List[SystemDeviceInfo] = Field(default_factory=list)
 
 
 class ModelInspectRequest(BaseModel):

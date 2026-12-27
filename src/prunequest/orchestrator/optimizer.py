@@ -135,6 +135,8 @@ class UnifiedOptimizer:
         cache_baseline: bool = False,
         benchmark_constraints: Optional[List[Dict[str, Any]]] = None,
         allow_zero_baseline: bool = False,
+        model_revision: Optional[str] = None,
+        split: Optional[str] = None,
     ) -> OptimizationResult:
         console = console or Console()
         start_time = time.time()
@@ -185,6 +187,9 @@ class UnifiedOptimizer:
                 calibration_dataset=calibration_dataset,
                 max_iterations=max_iterations,
                 batch_size=batch_size,
+                split=split,
+                model_revision=model_revision,
+                benchmark_constraints=benchmark_constraints,
             )
 
             if dry_run:
@@ -235,6 +240,8 @@ class UnifiedOptimizer:
                 metric=metric,
                 calibration_dataset=calibration_dataset,
                 resolved_strategy=plan.strategy,
+                split=split,
+                model_revision=model_revision,
             )
 
         run_id = resume_run_id or os.path.basename(run_dir)

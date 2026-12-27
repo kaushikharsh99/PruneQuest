@@ -79,6 +79,9 @@ class PreflightChecker:
         calibration_dataset: Optional[str] = None,
         max_iterations: Optional[int] = None,
         batch_size: Optional[int] = None,
+        split: Optional[str] = None,
+        model_revision: Optional[str] = None,
+        benchmark_constraints: Optional[List[dict]] = None,
     ) -> PreflightPlan:
         if isinstance(strategy, str):
             strategy = PruningStrategy(strategy.lower())
@@ -86,7 +89,8 @@ class PreflightChecker:
             preset = OptimizationPreset(preset.lower())
 
         preset_cfg = get_preset_config(preset)
-        resolved_strat, reason, report = StrategyResolver.resolve(model_id, strategy)
+        clean_revision = model_revision.strip() if isinstance(model_revision, str) and model_revision.strip() else None
+        resolved_strat, reason, report = StrategyResolver.resolve(model_id, strategy, revision=clean_revision)
         search_limit, evaluation_batch_size = AutoConfigBuilder.search_limits(
             resolved_strat, preset_cfg, max_iterations, batch_size
         )
@@ -98,6 +102,23 @@ class PreflightChecker:
         dataset_task = None
         dataset_scorer = None
         warnings: List[str] = []
+        if clean_revision:
+            warnings.append(
+                f"Model revision '{clean_revision}' is applied during architecture inspection; "
+                "full weight-loading revision pinning is not yet enforced by pruning adapters."
+            )
+        if benchmark_constraints:
+            for item in benchmark_constraints:
+                b_name = item.get("benchmark") if isinstance(item, dict) else getattr(item, "benchmark", None)
+                ret_val = item.get("retention") if isinstance(item, dict) else getattr(item, "retention", None)
+                if not isinstance(b_name, str) or not b_name.strip():
+                    raise ValueError("Each benchmark constraint must specify a non-empty benchmark name.")
+                if not isinstance(ret_val, (int, float)) or isinstance(ret_val, bool) or not (0.0 < float(ret_val) <= 1.0):
+                    raise ValueError(f"Invalid retention '{ret_val}' for benchmark constraint '{b_name}'.")
+            if resolved_strat != PruningStrategy.BLOCK:
+                warnings.append(
+                    "Additional benchmark_constraints are currently enforced only by the 'block' strategy."
+                )
         if resolved_strat == PruningStrategy.FLAP and max_iterations is not None:
             warnings.append("FLAP uses the preset candidate evaluation limit and ignores max iterations.")
         if resolved_strat == PruningStrategy.BLOCK and batch_size not in (None, 1):
@@ -111,6 +132,7 @@ class PreflightChecker:
                     explicit_input=input_column,
                     explicit_target=target_column,
                     explicit_metric=metric,
+                    split=split,
                 )
                 dataset_fmt = ds_report.format
                 dataset_task = ds_report.task_type

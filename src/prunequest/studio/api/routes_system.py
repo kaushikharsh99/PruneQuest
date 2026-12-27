@@ -23,6 +23,10 @@ def get_health():
 def get_system_info():
     """Returns detected hardware, PyTorch, CUDA, and memory information."""
     report = HardwareInspector.inspect()
+    devices = HardwareInspector.list_available_devices(
+        system_ram_gb=report.system_ram_gb,
+        available_ram_gb=report.available_ram_gb,
+    )
     return SystemInfoResponse(
         os_name=platform.system(),
         python_version=platform.python_version(),
@@ -34,4 +38,8 @@ def get_system_info():
         ram_total_gb=report.system_ram_gb,
         ram_free_gb=report.available_ram_gb,
         cpu_cores=os.cpu_count() or 1,
+        backend=report.backend,
+        mps_available=report.mps_available,
+        free_disk_gb=report.free_disk_gb,
+        available_devices=devices,
     )

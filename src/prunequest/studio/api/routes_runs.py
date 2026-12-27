@@ -13,6 +13,7 @@ from prunequest.export.frontier import FrontierManager
 from prunequest.runs import RunDetails, RunManager, RunSummary
 from prunequest.studio.security import validate_safe_path
 from prunequest.studio.workers import JobManager, JobConflictError, StudioJob
+from prunequest.studio.workers.job_manager import ACTIVE_STATUSES
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
 
@@ -124,6 +125,8 @@ def list_runs(
                 resumable=details.resumable,
                 run_dir=details.run_dir,
                 retention_target_pct=details.retention_target_pct,
+                baseline_accuracy=details.baseline_accuracy,
+                zero_baseline=(details.original_parameters > 0 and details.baseline_accuracy <= 0),
             )
         summary.status = job.status
         summary.resumable = _job_is_resumable(job, run_dir)
@@ -222,15 +225,26 @@ def get_run_artifacts(run_id: str):
 
 @router.delete("/{run_id}")
 def delete_run(run_id: str):
-    """Deletes a completed/failed/interrupted run directory from disk."""
+    """Deletes a completed/failed/interrupted run directory and its Studio job record."""
     import shutil
 
     mgr = JobManager()
     run_dir, job = _resolve_run(mgr, run_id)
-    if job is not None and job.status in ("queued", "running", "cancelling"):
+    if job is not None and job.status in ACTIVE_STATUSES:
         raise HTTPException(status_code=409, detail=f"Cannot delete active run '{run_id}' (status={job.status}).")
     if run_dir is None or not run_dir.is_dir():
+        if job is not None:
+            try:
+                mgr.remove_job(job.job_id, run_dir=run_dir)
+            except JobConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {"status": "deleted", "run_id": run_id}
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    try:
+        # Remove job record(s) first so an active race rejects before deleting disk artifacts.
+        mgr.remove_job(job.job_id if job is not None else run_id, run_dir=run_dir)
+    except JobConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     shutil.rmtree(run_dir)
     return {"status": "deleted", "run_id": run_id}
 

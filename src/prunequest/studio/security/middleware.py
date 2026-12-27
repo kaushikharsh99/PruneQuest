@@ -93,6 +93,7 @@ _NON_SECRET_KEY_TOKENS = (
     "max_tokens",
     "total_tokens",
     "valid_tokens",
+    "tokens_generated",
     "tokens_per_sec",
     "num_tokens",
     "cache_key",

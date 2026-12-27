@@ -234,6 +234,40 @@ class JobManager:
         with self._state_lock:
             return list(self._jobs.values())
 
+    def remove_job(self, job_id_or_run_id: str, run_dir: Optional[Path] = None) -> List[str]:
+        """Removes non-active job records from memory and disk so deleted runs stay deleted (#134)."""
+        removed: List[str] = []
+        resolved_dir = run_dir.resolve() if run_dir is not None else None
+        with self._state_lock:
+            targets: List[StudioJob] = []
+            for job in self._jobs.values():
+                job_out = job.request_params.get("output_dir")
+                same_dir = (
+                    resolved_dir is not None
+                    and isinstance(job_out, str)
+                    and Path(job_out).resolve() == resolved_dir
+                )
+                if job.job_id == job_id_or_run_id or job.run_id == job_id_or_run_id or same_dir:
+                    targets.append(job)
+
+            for job in targets:
+                if job.status in ACTIVE_STATUSES:
+                    raise JobConflictError(
+                        f"Cannot remove active job '{job.job_id}' (status={job.status})."
+                    )
+
+            for job in targets:
+                self._jobs.pop(job.job_id, None)
+                if self._active_job is job:
+                    self._active_job = None
+                job_file = self._jobs_dir / f"{job.job_id}.json"
+                try:
+                    job_file.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Could not delete persisted job record %s", job_file)
+                removed.append(job.job_id)
+        return removed
+
     def reset(self):
         """Resets active job and history for testing and state cleanup."""
         with self._state_lock:
@@ -356,6 +390,8 @@ class JobManager:
                 calibration_dataset=params.get("calibration_dataset"),
                 benchmark_constraints=params.get("benchmark_constraints"),
                 allow_zero_baseline=bool(params.get("allow_zero_baseline", False)),
+                model_revision=params.get("model_revision"),
+                split=params.get("split"),
                 no_progress=True,
                 on_progress=_on_event,
                 cancel_check=job.is_cancelled,

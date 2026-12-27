@@ -45,10 +45,24 @@ def preflight_check(req: OptimizationPreflightRequest):
             calibration_dataset=req.calibration_dataset,
             max_iterations=req.max_iterations,
             batch_size=req.batch_size,
+            split=req.split,
+            model_revision=req.model_revision,
+            benchmark_constraints=(
+                [c.model_dump() for c in req.benchmark_constraints]
+                if req.benchmark_constraints
+                else None
+            ),
         )
 
+        errors = []
+        if not plan.disk_sufficient:
+            errors.append(
+                f"Insufficient disk space: {plan.free_disk_gb:.2f} GB available, "
+                f"{plan.disk_needed_gb:.2f} GB required."
+            )
+
         return OptimizationPreflightResponse(
-            valid=True,
+            valid=len(errors) == 0,
             model_id=plan.model_id,
             architecture=plan.model_type,
             strategy=plan.strategy.value,
@@ -64,7 +78,7 @@ def preflight_check(req: OptimizationPreflightRequest):
             disk_space_required_gb=plan.disk_needed_gb,
             disk_sufficient=plan.disk_sufficient,
             warnings=plan.warnings,
-            errors=[],
+            errors=errors,
         )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

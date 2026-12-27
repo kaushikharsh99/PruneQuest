@@ -196,19 +196,25 @@ class RunManager:
         if not stored:
             return None
 
-        run = Path(run_dir)
+        run = Path(run_dir).resolve()
         path = Path(stored)
-        candidate = run / path
-        if os.path.exists(candidate):
-            return str(candidate)
-        if path.is_absolute() or ".." in path.parts:
+        if ".." in path.parts:
             return None
+        if path.is_absolute():
+            resolved = path.resolve()
+            if resolved.is_relative_to(run) and resolved.exists():
+                return str(resolved)
+            return None
+
+        candidate = (run / path).resolve()
+        if candidate.is_relative_to(run) and candidate.exists():
+            return str(candidate)
 
         # Some runs record the output directory too (e.g. runs/example/best).
         # Only accept a rebased path inside this run, independent of the caller's cwd.
         for parent in run.parents:
-            candidate = parent / path
-            if run in candidate.parents and os.path.exists(candidate):
+            candidate = (parent / path).resolve()
+            if candidate.is_relative_to(run) and candidate.exists():
                 return str(candidate)
         return None
 
@@ -421,6 +427,15 @@ class RunManager:
         resumable = data.get("resumable", status in ("running", "interrupted"))
         target = data.get("retention_target")
         target_pct = target * 100 if isinstance(target, (float, int)) else res.get("retention_target_pct")
+        raw_base = res.get("baseline_accuracy")
+        baseline_acc = float(raw_base) if isinstance(raw_base, (int, float)) and not isinstance(raw_base, bool) else None
+        orig_p = res.get("original_parameters", 0) or 0
+        explicit_zero = res.get("zero_baseline")
+        zero_baseline = (
+            bool(explicit_zero)
+            if explicit_zero is not None
+            else (baseline_acc is not None and orig_p > 0 and baseline_acc <= 0.0)
+        )
 
         return RunSummary(
             run_id=run_id,
@@ -435,4 +450,6 @@ class RunManager:
             resumable=resumable,
             run_dir=os.path.abspath(dir_path),
             retention_target_pct=target_pct,
+            baseline_accuracy=baseline_acc,
+            zero_baseline=zero_baseline,
         )
