@@ -51,4 +51,14 @@ test('ExportAndTestPanel renders quantization options and prompt test tab', asyn
   assert.match(promptHtml, /Multi-turn chat/);
   assert.match(promptHtml, /Chat template &amp; system prompt/);
   assert.match(promptHtml, /Run Prompt Check/);
+
+  const apiHtml = renderToStaticMarkup(createElement(ExportAndTestPanel, {
+    runId: 'run-1',
+    modelId: 'Qwen/Qwen2.5-0.5B-Instruct',
+    initialTab: 'api',
+    initialOptions,
+  }));
+  assert.match(apiHtml, /OpenAI-Compatible Serving Keys/);
+  assert.match(apiHtml, /Create API Key/);
+  assert.match(apiHtml, /\/v1\/chat\/completions/);
 });

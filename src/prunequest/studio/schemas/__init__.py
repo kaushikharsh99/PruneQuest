@@ -246,3 +246,17 @@ class ChatVoteRequest(BaseModel):
     baseline_tokens: Optional[int] = Field(default=None, ge=0)
     pruned_tokens_per_sec: Optional[float] = Field(default=None, ge=0.0)
     baseline_tokens_per_sec: Optional[float] = Field(default=None, ge=0.0)
+
+
+class ApiKeyCreateRequest(BaseModel):
+    name: str = Field(default="Local API Key", min_length=1, max_length=80)
+
+
+class OpenAIChatCompletionRequest(BaseModel):
+    model: str = Field(..., min_length=1, max_length=200)
+    messages: List[ChatMessage] = Field(..., min_length=1, max_length=64)
+    system_prompt: Optional[str] = Field(default=None, max_length=4000)
+    max_tokens: int = Field(default=256, ge=1, le=2048)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    stream: bool = False
+    device: str = "auto"

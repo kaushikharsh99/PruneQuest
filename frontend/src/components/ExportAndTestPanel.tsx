@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Copy,
+  KeyRound,
   Package,
   Play,
   Terminal,
@@ -19,11 +20,12 @@ import {
   startAsyncQuantizeExport,
 } from '../services/api';
 import { ModelPlayground } from './ModelPlayground';
+import { OpenAIServingPanel } from './OpenAIServingPanel';
 
 interface ExportAndTestPanelProps {
   runId: string;
   modelId: string;
-  initialTab?: 'export' | 'prompt';
+  initialTab?: 'export' | 'prompt' | 'api';
   initialOptions?: ExportOptionsResponse | null;
 }
 
@@ -40,7 +42,7 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
   initialTab = 'export',
   initialOptions = null,
 }) => {
-  const [activeTab, setActiveTab] = useState<'export' | 'prompt'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'export' | 'prompt' | 'api'>(initialTab);
   const [options, setOptions] = useState<ExportOptionsResponse | null>(initialOptions);
   const [loadingOptions, setLoadingOptions] = useState<boolean>(!initialOptions);
   const [optionsError, setOptionsError] = useState<string | null>(null);
@@ -226,6 +228,18 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
           >
             <Play className="w-3.5 h-3.5" />
             <span>Prompt Test</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('api')}
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors ${
+              activeTab === 'api'
+                ? 'bg-white text-sage-800 shadow-sm border border-surface-border'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>OpenAI API</span>
           </button>
         </div>
       </div>
@@ -426,6 +440,10 @@ export const ExportAndTestPanel: React.FC<ExportAndTestPanelProps> = ({
           modelId={modelId}
           checkpointAvailable={Boolean(options?.checkpoint_available)}
         />
+      )}
+
+      {!loadingOptions && activeTab === 'api' && (
+        <OpenAIServingPanel runId={runId} />
       )}
     </div>
   );

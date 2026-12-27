@@ -26,6 +26,7 @@ import {
   ChatVoteWinner,
   ChatVotesResponse,
   ChatVoteTally,
+  ServingApiKeyRecord,
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -502,4 +503,53 @@ export async function streamChatSession(
   }
   const tail = buffer + decoder.decode();
   if (tail.trim()) dispatchBlock(tail);
+}
+
+export async function fetchServingApiKeys(
+  signal?: AbortSignal
+): Promise<{ keys: ServingApiKeyRecord[] }> {
+  const res = await fetch(`${BASE_URL}/serving/keys`, { signal });
+  if (!res.ok) throw new Error('Failed to load serving API keys');
+  return res.json();
+}
+
+export async function createServingApiKey(
+  name: string
+): Promise<{ key: ServingApiKeyRecord; api_key: string; notice: string }> {
+  const res = await fetch(`${BASE_URL}/serving/keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to create API key');
+  }
+  return res.json();
+}
+
+export async function rotateServingApiKey(
+  keyId: string
+): Promise<{ key: ServingApiKeyRecord; api_key: string; notice: string }> {
+  const res = await fetch(`${BASE_URL}/serving/keys/${encodeURIComponent(keyId)}/rotate`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to rotate API key');
+  }
+  return res.json();
+}
+
+export async function revokeServingApiKey(
+  keyId: string
+): Promise<{ key: ServingApiKeyRecord; revoked: boolean }> {
+  const res = await fetch(`${BASE_URL}/serving/keys/${encodeURIComponent(keyId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to revoke API key');
+  }
+  return res.json();
 }
