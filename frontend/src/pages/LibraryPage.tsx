@@ -9,6 +9,7 @@ import { RunSummaryItem } from '../types';
 import { fetchRuns, resumeRun, compareRuns, deleteRun } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
 import { RunDeleteAction } from '../components/RunDeleteAction';
+import { isZeroBaselineRun } from '../utils/formatters';
 
 interface LibraryPageProps {
   onNavigate: (tab: string, runId?: string) => void;
@@ -23,6 +24,8 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   // Compare Runs State
   const [selectedForCompare, setSelectedForCompare] = useState<string[]>([]);
@@ -35,6 +38,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
     const controller = new AbortController();
 
     setLoading(true);
+    setLoadError(null);
 
     fetchRuns(
       statusFilter === 'all' ? undefined : statusFilter,
@@ -48,7 +52,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
       })
       .catch((error) => {
         if (!controller.signal.aborted && error?.name !== 'AbortError') {
-          console.error('Failed to load runs:', error);
+          setLoadError(error instanceof Error ? error.message : 'Failed to load runs.');
         }
       })
       .finally(() => {
@@ -60,7 +64,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
     return () => {
       controller.abort();
     };
-  }, [statusFilter]);
+  }, [statusFilter, reloadTick]);
 
   const handleResume = async (runId: string) => {
     setResuming(true);
@@ -140,6 +144,18 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      {loadError && (
+        <div role="alert" className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between gap-3">
+          <span>Could not load experiment runs: {loadError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="font-semibold underline flex-shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {actionError && (
         <div role="alert" className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
           <span>{actionError}</span>
@@ -217,7 +233,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                 <p>
                   Retention:{' '}
                   <span className="font-bold">
-                    {comparisonResult.run_a.accuracy_retention_pct.toFixed(1)}%
+                    {isZeroBaselineRun(comparisonResult.run_a)
+                      ? 'N/A (0.0% base)'
+                      : `${comparisonResult.run_a.accuracy_retention_pct.toFixed(1)}%`}
                   </span>
                 </p>
                 <p>
@@ -246,7 +264,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                 <p>
                   Retention:{' '}
                   <span className="font-bold">
-                    {comparisonResult.run_b.accuracy_retention_pct.toFixed(1)}%
+                    {isZeroBaselineRun(comparisonResult.run_b)
+                      ? 'N/A (0.0% base)'
+                      : `${comparisonResult.run_b.accuracy_retention_pct.toFixed(1)}%`}
                   </span>
                 </p>
                 <p>
@@ -392,10 +412,14 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                       {run.compression_pct > 0 ? `-${run.compression_pct.toFixed(1)}%` : '—'}
                     </td>
                     <td className="py-3 px-3 font-semibold text-stone-900">
-                      {run.accuracy_retention_pct != null &&
-                      (run.accuracy_retention_pct > 0 || run.status === 'completed' || run.status === 'failed')
-                        ? `${run.accuracy_retention_pct.toFixed(1)}%`
-                        : '—'}
+                      {isZeroBaselineRun(run) ? (
+                        <span className="text-amber-800" title="Baseline accuracy was 0.0%">N/A</span>
+                      ) : run.accuracy_retention_pct != null &&
+                        (run.accuracy_retention_pct > 0 || run.status === 'completed' || run.status === 'failed') ? (
+                        `${run.accuracy_retention_pct.toFixed(1)}%`
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="py-3 px-3">
                       <StatusBadge status={run.status} size="sm" />

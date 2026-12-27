@@ -14,7 +14,28 @@ import {
 import { RunDetailItem, OptimizationEventPayload } from '../types';
 import { fetchRunDetails, cancelRun } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { MetricCard } from '../components/MetricCard';
 import { ZeroBaselineBanner } from '../components/ZeroBaselineBanner';
+
+const MAX_DISPLAY_EVENTS = 250;
+
+function summarizePayload(payload: Record<string, any>): string {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(payload)) {
+    if (value === null || value === undefined || value === '') continue;
+    const formatted =
+      typeof value === 'number'
+        ? Number.isInteger(value)
+          ? String(value)
+          : value.toFixed(3)
+        : typeof value === 'object'
+          ? '[object]'
+          : String(value).slice(0, 60);
+    parts.push(`${key}: ${formatted}`);
+    if (parts.length >= 4) break;
+  }
+  return parts.join(' · ');
+}
 
 interface RunningPageProps {
   runId: string;
@@ -24,6 +45,7 @@ interface RunningPageProps {
 export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) => {
   const [runDetails, setRunDetails] = useState<RunDetailItem | null>(null);
   const [events, setEvents] = useState<OptimizationEventPayload[]>([]);
+  const [droppedEvents, setDroppedEvents] = useState<number>(0);
   const [connected, setConnected] = useState<boolean>(false);
   const [cancelling, setCancelling] = useState<boolean>(false);
   const [confirmCancel, setConfirmCancel] = useState<boolean>(false);
@@ -32,6 +54,7 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const lastEventIdRef = useRef<number>(0);
+  const seenEventKeysRef = useRef<Set<string>>(new Set());
 
   // Poll basic run details
   const loadDetails = async () => {
@@ -78,7 +101,20 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
               lastEventIdRef.current = parsed;
             }
           }
-          setEvents((prev) => [...prev, evData]);
+          const dedupKey =
+            evData.event_id ||
+            (evData.sequence !== undefined
+              ? `seq:${evData.sequence}`
+              : `${evData.event_type}:${evData.timestamp}:${msg.lastEventId || ''}`);
+          if (seenEventKeysRef.current.has(dedupKey)) return;
+          seenEventKeysRef.current.add(dedupKey);
+          setEvents((prev) => {
+            if (prev.length >= MAX_DISPLAY_EVENTS) {
+              setDroppedEvents((count) => count + 1);
+              return [...prev.slice(prev.length - MAX_DISPLAY_EVENTS + 1), evData];
+            }
+            return [...prev, evData];
+          });
         } catch (e) {
           console.error('SSE parse error:', e);
         }
@@ -287,65 +323,44 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
         </div>
       )}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-stone-400 text-xs uppercase mb-1">
-            <span>Compression</span>
-            <Zap className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-stone-900">
-            {compressionPct > 0 ? `-${compressionPct.toFixed(1)}%` : '0.0%'}
-          </div>
-          <p className="text-[11px] text-stone-500 mt-1">Total parameter reduction</p>
-        </div>
-
-        <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-stone-400 text-xs uppercase mb-1">
-            <span>Retention</span>
-            <ShieldCheck className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-stone-900">
-            {zeroBaseline ? 'N/A' : measuredRetention > 0 ? `${measuredRetention.toFixed(1)}%` : '—'}
-          </div>
-          <p className="text-[11px] text-stone-500 mt-1">
-            Target: ≥ {runDetails?.retention_target_pct ?? 99.0}%
-          </p>
-        </div>
-
-        <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-stone-400 text-xs uppercase mb-1">
-            <span>Active Params</span>
-            <Layers className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-stone-900">
-            {currentParams > 0 ? `${(currentParams / 1e9).toFixed(2)}B` : '—'}
-          </div>
-          <p className="text-[11px] text-stone-500 mt-1">
-            Base:{' '}
-            {runDetails?.original_parameters
-              ? `${(runDetails.original_parameters / 1e9).toFixed(2)}B`
-              : '—'}
-          </p>
-        </div>
-
-        <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-stone-400 text-xs uppercase mb-1">
-            <span>Benchmark Score</span>
-            <Activity className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-stone-900">
-            {runDetails?.final_accuracy != null
+        <MetricCard
+          variant="compact"
+          label="Compression"
+          value={compressionPct > 0 ? `-${compressionPct.toFixed(1)}%` : '0.0%'}
+          subtext="Total parameter reduction"
+          icon={<Zap className="w-4 h-4 text-sage-600" />}
+        />
+        <MetricCard
+          variant="compact"
+          label="Retention"
+          value={zeroBaseline ? 'N/A' : measuredRetention > 0 ? `${measuredRetention.toFixed(1)}%` : '—'}
+          subtext={`Target: ≥ ${runDetails?.retention_target_pct ?? 99.0}%`}
+          icon={<ShieldCheck className="w-4 h-4 text-sage-600" />}
+        />
+        <MetricCard
+          variant="compact"
+          label="Active Params"
+          value={currentParams > 0 ? `${(currentParams / 1e9).toFixed(2)}B` : '—'}
+          subtext={`Base: ${runDetails?.original_parameters ? `${(runDetails.original_parameters / 1e9).toFixed(2)}B` : '—'}`}
+          icon={<Layers className="w-4 h-4 text-sage-600" />}
+        />
+        <MetricCard
+          variant="compact"
+          label="Benchmark Score"
+          value={
+            runDetails?.final_accuracy != null
               ? `${(runDetails.final_accuracy * 100).toFixed(1)}%`
               : runDetails?.baseline_accuracy != null
+                ? `${(runDetails.baseline_accuracy * 100).toFixed(1)}%`
+                : 'Testing...'
+          }
+          subtext={`Baseline: ${
+            runDetails?.baseline_accuracy != null
               ? `${(runDetails.baseline_accuracy * 100).toFixed(1)}%`
-              : 'Testing...'}
-          </div>
-          <p className="text-[11px] text-stone-500 mt-1">
-            Baseline:{' '}
-            {runDetails?.baseline_accuracy != null
-              ? `${(runDetails.baseline_accuracy * 100).toFixed(1)}%`
-              : 'Establishing'}
-          </p>
-        </div>
+              : 'Establishing'
+          }`}
+          icon={<Activity className="w-4 h-4 text-sage-600" />}
+        />
       </div>
 
       {/* Live Compression vs Retention Chart & Iteration Table */}
@@ -404,7 +419,9 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
             <h2 className="text-sm font-bold text-stone-900">Optimization Lifecycle Events</h2>
             <p className="text-xs text-stone-500">Live SSE stream directly from the optimization engine</p>
           </div>
-          <span className="text-xs text-stone-400">{events.length} events logged</span>
+          <span className="text-xs text-stone-400">
+            {events.length} shown{droppedEvents > 0 ? ` (${droppedEvents} older trimmed)` : ''}
+          </span>
         </div>
 
         <div className="border border-surface-border rounded-xl bg-surface-50 p-4 max-h-96 overflow-y-auto space-y-2 font-mono text-xs">
@@ -467,8 +484,14 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
                       )}
                     </div>
                     {ev.payload && Object.keys(ev.payload).length > 0 && (
-                      <div className="mt-1 text-[11px] text-stone-600 opacity-90 break-all">
-                        {JSON.stringify(ev.payload)}
+                      <div className="mt-1 space-y-1 text-[11px] text-stone-600">
+                        <p className="break-words">{summarizePayload(ev.payload)}</p>
+                        <details className="text-[10px] text-stone-500">
+                          <summary className="cursor-pointer select-none hover:text-stone-800">Raw JSON</summary>
+                          <pre className="mt-1 overflow-x-auto rounded bg-surface-100 p-2 font-mono text-[10px]">
+                            {JSON.stringify(ev.payload, null, 2)}
+                          </pre>
+                        </details>
                       </div>
                     )}
                   </div>

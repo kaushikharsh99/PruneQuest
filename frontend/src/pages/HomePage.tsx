@@ -2,6 +2,8 @@ import React from 'react';
 import { Sparkles, ArrowRight, HardDrive, CheckCircle2, Zap, ShieldCheck } from 'lucide-react';
 import { ActiveOptimization, SystemInfo, RunSummaryItem } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
+import { MetricCard } from '../components/MetricCard';
+import { formatDeviceLabel, formatDeviceMemory, isZeroBaselineRun } from '../utils/formatters';
 
 interface HomePageProps {
   systemInfo?: SystemInfo;
@@ -88,53 +90,30 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       {/* Overview Stats & System Card */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
-        <div className="bg-white border border-surface-border rounded-xl p-5 shadow-sm">
-          <div className="flex items-center justify-between text-stone-500 text-xs font-semibold uppercase tracking-wider mb-2">
-            <span>Completed Runs</span>
-            <CheckCircle2 className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-3xl font-extrabold text-stone-900">{completedRuns.length}</div>
-          <p className="text-xs text-stone-500 mt-1">Verified checkpoints stored</p>
-        </div>
-
-        <div className="bg-white border border-surface-border rounded-xl p-5 shadow-sm">
-          <div className="flex items-center justify-between text-stone-500 text-xs font-semibold uppercase tracking-wider mb-2">
-            <span>Peak Compression</span>
-            <Zap className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-3xl font-extrabold text-stone-900">
-            {bestComp > 0 ? `-${bestComp.toFixed(1)}%` : '—'}
-          </div>
-          <p className="text-xs text-stone-500 mt-1">Maximum parameter reduction</p>
-        </div>
-
-        <div className="bg-white border border-surface-border rounded-xl p-5 shadow-sm">
-          <div className="flex items-center justify-between text-stone-500 text-xs font-semibold uppercase tracking-wider mb-2">
-            <span>Target Retention</span>
-            <ShieldCheck className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-3xl font-extrabold text-stone-900">
-            {retentionTarget == null ? '—' : `≥ ${retentionTarget.toFixed(1)}%`}
-          </div>
-          <p className="text-xs text-stone-500 mt-1">
-            {retentionTarget == null ? 'Set when starting a run' : activeJob.active ? 'Active run' : 'Most recent run'}
-          </p>
-        </div>
-
-        <div className="bg-white border border-surface-border rounded-xl p-5 shadow-sm">
-          <div className="flex items-center justify-between text-stone-500 text-xs font-semibold uppercase tracking-wider mb-2">
-            <span>Target Device</span>
-            <HardDrive className="w-4 h-4 text-sage-600" />
-          </div>
-          <div className="text-lg font-bold text-stone-900 truncate">
-            {systemInfo?.cuda_available ? systemInfo.device_name : 'CPU'}
-          </div>
-          <p className="text-xs text-stone-500 mt-1">
-            {systemInfo?.cuda_available
-              ? `${systemInfo.vram_free_gb.toFixed(1)} GB VRAM Available`
-              : `${systemInfo?.ram_free_gb.toFixed(1)} GB RAM Available`}
-          </p>
-        </div>
+        <MetricCard
+          label="Completed Runs"
+          value={completedRuns.length}
+          subtext="Verified checkpoints stored"
+          icon={<CheckCircle2 className="w-4 h-4 text-sage-600" />}
+        />
+        <MetricCard
+          label="Peak Compression"
+          value={bestComp > 0 ? `-${bestComp.toFixed(1)}%` : '—'}
+          subtext="Maximum parameter reduction"
+          icon={<Zap className="w-4 h-4 text-sage-600" />}
+        />
+        <MetricCard
+          label="Target Retention"
+          value={retentionTarget == null ? '—' : `≥ ${retentionTarget.toFixed(1)}%`}
+          subtext={retentionTarget == null ? 'Set when starting a run' : activeJob.active ? 'Active run' : 'Most recent run'}
+          icon={<ShieldCheck className="w-4 h-4 text-sage-600" />}
+        />
+        <MetricCard
+          label="Target Device"
+          value={formatDeviceLabel(systemInfo)}
+          subtext={systemInfo ? formatDeviceMemory(systemInfo) : 'Waiting for hardware report'}
+          icon={<HardDrive className="w-4 h-4 text-sage-600" />}
+        />
       </div>
 
       {/* Recent Experiments */}
@@ -192,10 +171,14 @@ export const HomePage: React.FC<HomePageProps> = ({
                       {run.compression_pct > 0 ? `-${run.compression_pct.toFixed(1)}%` : '—'}
                     </td>
                     <td className="py-3 px-3 font-semibold text-stone-900">
-                      {run.accuracy_retention_pct != null &&
-                      (run.accuracy_retention_pct > 0 || run.status === 'completed' || run.status === 'failed')
-                        ? `${run.accuracy_retention_pct.toFixed(1)}%`
-                        : '—'}
+                      {isZeroBaselineRun(run) ? (
+                        <span className="text-amber-800" title="Baseline accuracy was 0.0%">N/A</span>
+                      ) : run.accuracy_retention_pct != null &&
+                        (run.accuracy_retention_pct > 0 || run.status === 'completed' || run.status === 'failed') ? (
+                        `${run.accuracy_retention_pct.toFixed(1)}%`
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="py-3 px-3">
                       <StatusBadge status={run.status} size="sm" />

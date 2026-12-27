@@ -19,6 +19,7 @@ import {
   deleteRun,
 } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { MetricCard } from '../components/MetricCard';
 import { ExportAndTestPanel } from '../components/ExportAndTestPanel';
 import { ZeroBaselineBanner } from '../components/ZeroBaselineBanner';
 
@@ -45,12 +46,23 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [secondaryError, setSecondaryError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const pageSignal = useRef<AbortSignal | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     pageSignal.current = signal;
+    setSecondaryError(null);
+    const warnings: string[] = [];
+    const noteWarning = (label: string, err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/not found/i.test(msg)) {
+        warnings.push(`${label}: ${msg}`);
+        setSecondaryError(`Some run details could not load (${warnings.join(' · ')}).`);
+      }
+    };
 
     fetchRunDetails(runId, signal)
       .then((data) => {
@@ -67,7 +79,9 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
       .then((data) => {
         if (!signal.aborted) setReportMarkdown(data.summary_markdown);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!signal.aborted) noteWarning('report', err);
+      });
 
     fetchRunArtifacts(runId, signal)
       .then((data) => {
@@ -82,16 +96,20 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
           }
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!signal.aborted) noteWarning('artifacts', err);
+      });
 
     fetchRunFrontier(runId, signal)
       .then((data) => {
         if (!signal.aborted) setFrontier(data.frontier || []);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!signal.aborted) noteWarning('frontier', err);
+      });
 
     return () => controller.abort();
-  }, [runId]);
+  }, [runId, reloadTick]);
 
   const bestCheckpointPath = details?.best_checkpoint;
 
@@ -224,6 +242,14 @@ model = AutoModelForCausalLM.from_pretrained(
           <button onClick={() => setActionError(null)} className="font-semibold underline ml-4">Dismiss</button>
         </div>
       )}
+      {secondaryError && (
+        <div role="alert" className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-950 flex items-center justify-between gap-3">
+          <span>{secondaryError}</span>
+          <button onClick={() => setReloadTick((n) => n + 1)} className="font-semibold underline flex-shrink-0">
+            Retry
+          </button>
+        </div>
+      )}
       {/* Hero Completion Card */}
       <div className="bg-white border border-surface-border rounded-2xl p-8 shadow-sm space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -304,56 +330,38 @@ model = AutoModelForCausalLM.from_pretrained(
 
         {/* 4 Primary KPI Metrics */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
-          <div className="bg-surface-50 border border-surface-border rounded-xl p-4">
-            <span className="text-stone-400 text-xs uppercase font-medium block">
-              Parameter Reduction
-            </span>
-            <div className="text-2xl font-extrabold text-stone-900 mt-0.5">
-              -{details.compression_pct.toFixed(1)}%
-            </div>
-            <p className="text-[11px] text-stone-500 mt-1">
-              {(details.original_parameters / 1e9).toFixed(2)}B →{' '}
-              {(details.final_parameters / 1e9).toFixed(2)}B
-            </p>
-          </div>
-
-          <div className="bg-surface-50 border border-surface-border rounded-xl p-4">
-            <span className="text-stone-400 text-xs uppercase font-medium block">
-              Accuracy Retention
-            </span>
-            <div className="text-2xl font-extrabold text-stone-900 mt-0.5">
-              {zeroBaseline ? 'N/A' : `${details.accuracy_retention_pct.toFixed(1)}%`}
-            </div>
-            <p className="text-[11px] text-stone-500 mt-1">
-              {zeroBaseline
+          <MetricCard
+            variant="compact"
+            label="Parameter Reduction"
+            value={`-${details.compression_pct.toFixed(1)}%`}
+            subtext={`${(details.original_parameters / 1e9).toFixed(2)}B → ${(details.final_parameters / 1e9).toFixed(2)}B`}
+          />
+          <MetricCard
+            variant="compact"
+            label="Accuracy Retention"
+            value={zeroBaseline ? 'N/A' : `${details.accuracy_retention_pct.toFixed(1)}%`}
+            subtext={
+              zeroBaseline
                 ? 'Baseline: 0.0% (undefined)'
-                : `Target: ≥ ${details.retention_target_pct.toFixed(1)}%`}
-            </p>
-          </div>
-
-          <div className="bg-surface-50 border border-surface-border rounded-xl p-4">
-            <span className="text-stone-400 text-xs uppercase font-medium block">
-              Benchmark Accuracy
-            </span>
-            <div className="text-2xl font-extrabold text-stone-900 mt-0.5">
-              {(details.final_accuracy * 100).toFixed(1)}%
-            </div>
-            <p className="text-[11px] text-stone-500 mt-1">
-              Baseline: {(details.baseline_accuracy * 100).toFixed(1)}%
-            </p>
-          </div>
-
-          <div className="bg-surface-50 border border-surface-border rounded-xl p-4">
-            <span className="text-stone-400 text-xs uppercase font-medium block">
-              Execution Time
-            </span>
-            <div className="text-2xl font-extrabold text-stone-900 mt-0.5">
-              {details.elapsed_time_sec < 60
+                : `Target: ≥ ${details.retention_target_pct.toFixed(1)}%`
+            }
+          />
+          <MetricCard
+            variant="compact"
+            label="Benchmark Accuracy"
+            value={`${(details.final_accuracy * 100).toFixed(1)}%`}
+            subtext={`Baseline: ${(details.baseline_accuracy * 100).toFixed(1)}%`}
+          />
+          <MetricCard
+            variant="compact"
+            label="Execution Time"
+            value={
+              details.elapsed_time_sec < 60
                 ? `${details.elapsed_time_sec.toFixed(0)}s`
-                : `${(details.elapsed_time_sec / 60).toFixed(1)}m`}
-            </div>
-            <p className="text-[11px] text-stone-500 mt-1">Device: {details.device}</p>
-          </div>
+                : `${(details.elapsed_time_sec / 60).toFixed(1)}m`
+            }
+            subtext={`Device: ${details.device}`}
+          />
         </div>
       </div>
 

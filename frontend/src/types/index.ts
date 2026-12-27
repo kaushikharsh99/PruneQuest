@@ -1,3 +1,11 @@
+export interface SystemDeviceInfo {
+  id: string;
+  label: string;
+  backend: string;
+  vram_total_gb: number;
+  vram_free_gb: number;
+}
+
 export interface SystemInfo {
   os_name: string;
   python_version: string;
@@ -9,6 +17,10 @@ export interface SystemInfo {
   ram_total_gb: number;
   ram_free_gb: number;
   cpu_cores: number;
+  backend?: string;
+  mps_available?: boolean;
+  free_disk_gb?: number;
+  available_devices?: SystemDeviceInfo[];
 }
 
 export interface ModelInspectResult {
@@ -168,6 +180,8 @@ export interface RunSummaryItem {
   created_at: string;
   resumable: boolean;
   run_dir: string;
+  baseline_accuracy?: number | null;
+  zero_baseline?: boolean;
 }
 
 export interface RunDetailItem {

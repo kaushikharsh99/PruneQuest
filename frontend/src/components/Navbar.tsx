@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Sparkles, Library, Activity, Cpu, Menu, X } from 'lucide-react';
 import { SystemInfo } from '../types';
+import { formatDeviceLabel } from '../utils/formatters';
 
 interface NavbarProps {
   currentTab: string;
@@ -20,11 +21,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
 
-  const selectMobileTab = (tab: string) => {
-    onSelectTab(tab);
+  const selectMobileTab = (tab: string, runId?: string) => {
+    onSelectTab(tab, runId);
     setMobileMenuOpen(false);
     mobileMenuButtonRef.current?.focus();
   };
+
+  const deviceLabel = formatDeviceLabel(systemInfo);
+  const showVram = Boolean(systemInfo?.cuda_available && (systemInfo?.vram_total_gb ?? 0) > 0);
 
   return (
     <header
@@ -104,28 +108,24 @@ export const Navbar: React.FC<NavbarProps> = ({
           </nav>
         </div>
 
-        {/* Right Status Section */}
+        {/* Right Side Status Badges */}
         <div className="flex items-center gap-3">
-          {/* Active Job Alert */}
           {hasActiveJob && (
             <button
               onClick={() => onSelectTab('running', activeRunId)}
-              className="flex items-center gap-2 bg-sage-50 border border-sage-200 px-3 py-1 rounded-full text-xs font-semibold text-sage-900 hover:bg-sage-100 transition-colors"
+              className="hidden sm:flex items-center gap-2 bg-sage-50 border border-sage-200 px-3 py-1 rounded-full text-xs font-semibold text-sage-900 hover:bg-sage-100 transition-colors"
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping motion-reduce:animate-none" />
               <Activity className="w-3.5 h-3.5 text-sage-700" />
               <span>Optimizing {activeRunId ? `(${activeRunId.slice(0, 16)}...)` : ''}</span>
             </button>
           )}
 
-          {/* Hardware Indicator */}
           {systemInfo && (
             <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-surface-100 border border-surface-border rounded-lg text-xs text-stone-600">
               <Cpu className="w-3.5 h-3.5 text-sage-700" />
-              <span className="font-medium text-stone-800">
-                {systemInfo.cuda_available ? systemInfo.device_name : 'CPU Only'}
-              </span>
-              {systemInfo.cuda_available && (
+              <span className="font-medium text-stone-800">{deviceLabel}</span>
+              {showVram && (
                 <span className="text-stone-400">
                   ({systemInfo.vram_free_gb.toFixed(1)} / {systemInfo.vram_total_gb.toFixed(1)} GB)
                 </span>
@@ -197,6 +197,28 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Library className="h-4 w-4 text-stone-500" aria-hidden="true" />
               Library
             </button>
+            {hasActiveJob && (
+              <button
+                type="button"
+                aria-current={currentTab === 'running' ? 'page' : undefined}
+                onClick={() => selectMobileTab('running', activeRunId)}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-sage-900 bg-sage-50 border border-sage-200"
+              >
+                <Activity className="h-4 w-4 text-sage-700" aria-hidden="true" />
+                <span>Active Run {activeRunId ? `(${activeRunId.slice(0, 14)}...)` : ''}</span>
+              </button>
+            )}
+            {systemInfo && (
+              <div className="mt-1 flex items-center gap-2 rounded-lg bg-surface-100 border border-surface-border px-3 py-2 text-xs text-stone-700">
+                <Cpu className="h-3.5 w-3.5 text-sage-700" aria-hidden="true" />
+                <span className="font-medium">{deviceLabel}</span>
+                {showVram && (
+                  <span className="text-stone-500">
+                    ({systemInfo.vram_free_gb.toFixed(1)} / {systemInfo.vram_total_gb.toFixed(1)} GB)
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
       </nav>

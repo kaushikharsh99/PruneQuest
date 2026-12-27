@@ -16,6 +16,7 @@ import {
   PreflightResponse,
   PruningRecipe,
   StartOptimizationRequest,
+  SystemInfo,
 } from '../types';
 import {
   fetchBenchmarks,
@@ -29,9 +30,10 @@ import {
 
 interface NewOptimizationPageProps {
   onStartJob: (runId: string) => void;
+  systemInfo?: SystemInfo;
 }
 
-export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStartJob }) => {
+export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStartJob, systemInfo }) => {
   // Form State
   const [modelId, setModelId] = useState<string>('Qwen/Qwen2.5-0.5B-Instruct');
   const [modelRevision, setModelRevision] = useState('');
@@ -706,15 +708,30 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
               </div>
 
               <div>
-                <label className="block font-medium text-stone-700 mb-1">Execution Device</label>
+                <label htmlFor="execution-device" className="block font-medium text-stone-700 mb-1">Execution Device</label>
                 <select
+                  id="execution-device"
                   value={device}
                   onChange={(e) => setDevice(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 >
                   <option value="auto">Auto-detect best device</option>
-                  <option value="cuda:0">cuda:0 (NVIDIA GPU)</option>
-                  <option value="cpu">cpu (Inference fallback)</option>
+                  {systemInfo?.available_devices && systemInfo.available_devices.length > 0 ? (
+                    systemInfo.available_devices.map((dev) => (
+                      <option key={dev.id} value={dev.id}>
+                        {dev.id} — {dev.label}
+                        {dev.backend === 'cuda' || dev.backend === 'rocm'
+                          ? ` (${dev.vram_free_gb.toFixed(1)} / ${dev.vram_total_gb.toFixed(1)} GB VRAM)`
+                          : ''}
+                      </option>
+                    ))
+                  ) : (
+                    <>
+                      <option value="cuda:0">cuda:0 (NVIDIA GPU)</option>
+                      <option value="mps">mps (Apple Silicon)</option>
+                      <option value="cpu">cpu (Inference fallback)</option>
+                    </>
+                  )}
                 </select>
               </div>
 
