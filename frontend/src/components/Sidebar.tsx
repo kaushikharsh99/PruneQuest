@@ -8,14 +8,18 @@ import {
   Home,
   Library,
   Menu,
+  Monitor,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Settings,
   Sparkles,
+  Sun,
   X,
 } from 'lucide-react';
 import { SystemInfo } from '../types';
+import { ThemeMode } from '../utils/theme';
 
 interface SidebarProps {
   currentTab: string;
@@ -27,6 +31,8 @@ interface SidebarProps {
   systemInfo?: SystemInfo;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  themeMode?: ThemeMode;
+  onCycleTheme?: () => void;
 }
 
 interface NavItem {
@@ -47,6 +53,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   systemInfo,
   collapsed,
   onToggleCollapse,
+  themeMode = 'system',
+  onCycleTheme,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -239,8 +247,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {renderNavGroups(collapsed)}
 
-        {/* Footer: hardware pill & expand control */}
+        {/* Footer: theme toggle, hardware pill & expand control */}
         <div className="border-t border-surface-border p-2.5 space-y-2">
+          {onCycleTheme && (
+            <button
+              type="button"
+              onClick={onCycleTheme}
+              title={`Theme: ${themeMode} (click to cycle)`}
+              aria-label={`Switch theme (current: ${themeMode})`}
+              className={`w-full flex items-center ${
+                collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+              } py-1.5 rounded-lg text-xs text-stone-600 hover:bg-surface-100 hover:text-stone-900`}
+            >
+              <span className="inline-flex items-center gap-2">
+                {themeMode === 'dark' ? (
+                  <Moon className="w-3.5 h-3.5 text-sage-700" />
+                ) : themeMode === 'light' ? (
+                  <Sun className="w-3.5 h-3.5 text-amber-600" />
+                ) : (
+                  <Monitor className="w-3.5 h-3.5 text-stone-500" />
+                )}
+                {!collapsed && <span className="capitalize">{themeMode} theme</span>}
+              </span>
+            </button>
+          )}
           {collapsed && (
             <button
               type="button"

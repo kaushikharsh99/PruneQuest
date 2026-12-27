@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
+import { ToastItem, ToastStack } from './components/ToastStack';
 import { RecipeGallery } from './components/RecipeGallery';
 import { ModelHubAndCache } from './components/ModelHubAndCache';
 import { HomePage } from './pages/HomePage';
@@ -19,6 +20,13 @@ import {
 import { fetchActiveOptimization, fetchRecipes, fetchRuns, fetchSystemInfo } from './services/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { buildRoutePath, parseRoute } from './utils/router';
+import {
+  ThemeMode,
+  applyTheme,
+  loadStoredTheme,
+  notifyBrowserJobOutcome,
+  saveStoredTheme,
+} from './utils/theme';
 import { AlertCircle, Sparkles } from 'lucide-react';
 
 const ACTIVE_POLL_MS = 4000;
@@ -44,6 +52,41 @@ export const App: React.FC = () => {
     }
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => loadStoredTheme());
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const prevActiveJobRef = useRef<ActiveOptimization>({ active: false, job: null });
+
+  const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-4), { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 5000);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const handleSetTheme = useCallback((next: ThemeMode) => {
+    setThemeMode(next);
+    saveStoredTheme(next);
+    applyTheme(next);
+  }, []);
+
+  const handleCycleTheme = useCallback(() => {
+    const order: ThemeMode[] = ['light', 'dark', 'system'];
+    handleSetTheme(order[(order.indexOf(themeMode) + 1) % order.length]);
+  }, [themeMode, handleSetTheme]);
+
+  useEffect(() => {
+    applyTheme(themeMode);
+    if (themeMode !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyTheme('system');
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, [themeMode]);
 
   const [systemInfo, setSystemInfo] = useState<SystemInfo | undefined>(undefined);
   const [recentRuns, setRecentRuns] = useState<RunSummaryItem[]>([]);
@@ -68,9 +111,17 @@ export const App: React.FC = () => {
         }),
       fetchActiveOptimization()
         .then((active) => {
+          const prev = prevActiveJobRef.current;
+          if (prev.active && prev.job && !active.active) {
+            const title = `Optimization ${prev.job.run_id} finished`;
+            const body = 'View results, Pareto frontier, and export options.';
+            pushToast({ title, message: body, variant: 'success' });
+            notifyBrowserJobOutcome(title, body);
+          }
+          prevActiveJobRef.current = active;
           setActiveJob(active);
           if (active.active && active.job) {
-            setActiveRunId((prev) => prev ?? active.job!.run_id);
+            setActiveRunId((p) => p ?? active.job!.run_id);
           }
         })
         .catch((err) => {
@@ -239,6 +290,8 @@ export const App: React.FC = () => {
         systemInfo={systemInfo}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleCollapse}
+        themeMode={themeMode}
+        onCycleTheme={handleCycleTheme}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -345,7 +398,11 @@ export const App: React.FC = () => {
             )}
 
             {currentTab === 'settings' && (
-              <SettingsPage systemInfo={systemInfo} />
+              <SettingsPage
+                systemInfo={systemInfo}
+                themeMode={themeMode}
+                onChangeTheme={handleSetTheme}
+              />
             )}
           </ErrorBoundary>
         </main>
@@ -363,6 +420,7 @@ export const App: React.FC = () => {
         onNavigate={handleNavigate}
         onSelectRecipe={handleSelectRecipe}
       />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 };

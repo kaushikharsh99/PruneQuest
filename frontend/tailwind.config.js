@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -20,11 +21,11 @@ export default {
           900: '#273a2a',
         },
         surface: {
-          50: '#fbfcf9',
-          100: '#f5f7f2',
-          200: '#ebefe6',
-          300: '#dde4d5',
-          border: '#e1e7dc',
+          50: 'var(--pq-surface-50)',
+          100: 'var(--pq-surface-100)',
+          200: 'var(--pq-surface-200)',
+          300: 'var(--pq-surface-300)',
+          border: 'var(--pq-surface-border)',
         },
       },
     },

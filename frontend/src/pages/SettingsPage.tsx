@@ -5,15 +5,22 @@ import { fetchSystemDiagnostics } from '../services/api';
 
 interface SettingsPageProps {
   systemInfo?: SystemInfo;
+  themeMode?: 'light' | 'dark' | 'system';
+  onChangeTheme?: (mode: 'light' | 'dark' | 'system') => void;
 }
 
 const PREF_KEYS = {
   theme: 'pq_theme',
   defaultPreset: 'pq_default_preset',
   defaultDevice: 'pq_default_device',
+  desktopNotifications: 'pq_desktop_notifications',
 } as const;
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({ systemInfo }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({
+  systemInfo,
+  themeMode,
+  onChangeTheme,
+}) => {
   const [diag, setDiag] = useState<SystemDiagnosticsResponse | null>(systemInfo || null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +47,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ systemInfo }) => {
       return 'auto';
     }
   });
+  const [desktopNotif, setDesktopNotif] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(PREF_KEYS.desktopNotifications) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const activeTheme = themeMode || theme;
+  const updateTheme = (value: 'light' | 'dark' | 'system') => {
+    savePref(PREF_KEYS.theme, value, setTheme);
+    onChangeTheme?.(value);
+  };
+
+  const toggleDesktopNotifications = async (enabled: boolean) => {
+    if (enabled && typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'default') {
+      try {
+        const perm = await window.Notification.requestPermission();
+        if (perm !== 'granted') return;
+      } catch {
+        return;
+      }
+    }
+    setDesktopNotif(enabled);
+    try {
+      window.localStorage.setItem(PREF_KEYS.desktopNotifications, enabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const runDiagnostics = (checkUpdates = false, checkHf = false) => {
     setLoading(true);
@@ -238,8 +275,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ systemInfo }) => {
           <label className="space-y-1">
             <span className="font-semibold text-stone-700">Theme</span>
             <select
-              value={theme}
-              onChange={(e) => savePref(PREF_KEYS.theme, e.target.value, setTheme)}
+              value={activeTheme}
+              onChange={(e) => updateTheme(e.target.value as 'light' | 'dark' | 'system')}
               className="w-full rounded-lg border border-surface-border bg-surface-50 px-3 py-2"
             >
               <option value="light">Light</option>
@@ -272,6 +309,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ systemInfo }) => {
             </select>
           </label>
         </div>
+        <label className="inline-flex items-center gap-2 text-xs text-stone-700 cursor-pointer pt-1">
+          <input
+            type="checkbox"
+            checked={desktopNotif}
+            onChange={(e) => toggleDesktopNotifications(e.target.checked)}
+            className="rounded accent-sage-700"
+          />
+          <span>Show browser desktop notifications when an optimization finishes or fails</span>
+        </label>
       </div>
     </div>
   );
