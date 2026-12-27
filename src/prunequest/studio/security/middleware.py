@@ -17,6 +17,34 @@ from starlette.responses import JSONResponse, Response
 
 _AUTHORITY = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^\s:/?#@\\\[\]]+)(?::[0-9]+)?")
 
+# Offline-first CSP for bundled React/Vite Studio assets, API responses, and fallback HTML.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
+# FastAPI's built-in Swagger UI (/docs) loads assets from jsdelivr and runs an inline bootstrap script.
+_DOCS_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
 
 def _normalized_host(host: str) -> str:
     try:
@@ -111,6 +139,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
+        if (
+            request.url.path in ("/docs", "/docs/oauth2-redirect")
+            and response.status_code == 200
+            and "text/html" in response.headers.get("content-type", "")
+        ):
+            response.headers["Content-Security-Policy"] = _DOCS_CONTENT_SECURITY_POLICY
+        else:
+            response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
         return response
 
 

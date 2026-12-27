@@ -5,7 +5,11 @@ CSRF origin protection, path traversal defenses, and token masking.
 
 from fastapi.testclient import TestClient
 from prunequest.studio.server import create_app
-from prunequest.studio.security.middleware import validate_safe_path, sanitize_sensitive_data
+from prunequest.studio.security.middleware import (
+    CONTENT_SECURITY_POLICY,
+    sanitize_sensitive_data,
+    validate_safe_path,
+)
 import pytest
 
 
@@ -107,3 +111,45 @@ def test_rejects_invalid_port_in_host_and_origin():
         assert client.post(
             "/api/v1/models/inspect", headers={"Origin": "http://[::1]:70000"}, json={}
         ).status_code == 403
+
+
+def test_security_headers_include_offline_csp(tmp_path):
+    # Check API, bundled SPA HTML, and fallback HTML emit the strict zero-CDN CSP.
+    missing_static = tmp_path / "missing-static"
+    with TestClient(create_app()) as client:
+        for path in ("/api/v1/health", "/", "/favicon.svg"):
+            res = client.get(path)
+            assert res.status_code == 200
+            assert res.headers["X-Content-Type-Options"] == "nosniff"
+            assert res.headers["X-Frame-Options"] == "DENY"
+            assert res.headers["Referrer-Policy"] == "same-origin"
+            csp = res.headers["Content-Security-Policy"]
+            assert csp == CONTENT_SECURITY_POLICY
+            assert "default-src 'self'" in csp
+            assert "script-src 'self'" in csp
+            assert "connect-src 'self'" in csp
+            assert "object-src 'none'" in csp
+            assert "base-uri 'self'" in csp
+            assert "frame-ancestors 'none'" in csp
+            assert "form-action 'self'" in csp
+            assert "unsafe-eval" not in csp
+            assert "https://" not in csp
+            assert "http://" not in csp
+
+        # Unmatched docs subpaths return 404 and keep the strict Studio CSP.
+        res_404 = client.get("/docs/missing")
+        assert res_404.status_code == 404
+        assert res_404.headers["Content-Security-Policy"] == CONTENT_SECURITY_POLICY
+
+        # Built-in Swagger UI (/docs) gets a narrowly scoped CSP so FastAPI docs keep rendering.
+        res_docs = client.get("/docs")
+        assert res_docs.status_code == 200
+        docs_csp = res_docs.headers["Content-Security-Policy"]
+        assert "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net" in docs_csp
+        assert "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net" in docs_csp
+        assert "frame-ancestors 'none'" in docs_csp
+
+    with TestClient(create_app(static_dir=str(missing_static))) as fallback_client:
+        fallback = fallback_client.get("/")
+        assert fallback.status_code == 200
+        assert fallback.headers["Content-Security-Policy"] == CONTENT_SECURITY_POLICY
