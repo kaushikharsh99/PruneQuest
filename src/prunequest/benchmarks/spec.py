@@ -629,7 +629,7 @@ class NativeBenchmark(BaseBenchmark):
             zip(samples, prompts, gen_outputs), start=1
         ):
             total_tokens += num_toks
-            is_corr = self._score(gen_text, s.gold_answer)
+            is_corr = self.score_answer(gen_text, s.gold_answer)
             if is_corr:
                 correct += 1
 
@@ -658,6 +658,12 @@ class NativeBenchmark(BaseBenchmark):
             tokens_per_sec=(total_tokens / elapsed) if elapsed > 0 else 0.0,
             peak_vram_gb=peak_vram,
         )
+
+    def score_answer(self, prediction: str, gold: str) -> bool:
+        """Grade one generated answer using this spec's evaluation rules."""
+        if self.spec.task.type == "perplexity" or self.spec.scoring.metric == "perplexity":
+            raise BenchmarkError("Perplexity requires token losses and cannot grade a generated answer.")
+        return self._score(prediction, gold)
 
     def _score(self, prediction: str, gold: str) -> bool:
         metric = self.spec.scoring.metric.lower()
