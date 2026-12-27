@@ -17,12 +17,16 @@ import {
 
 interface ModelHubAndCacheProps {
   onSelectModel: (modelId: string) => void;
+  defaultOpen?: boolean;
 }
 
 const FAMILY_FILTERS = ['All', 'Qwen2', 'Llama', 'Mistral', 'Gemma', 'Phi'] as const;
 
-export const ModelHubAndCache: React.FC<ModelHubAndCacheProps> = ({ onSelectModel }) => {
-  const [open, setOpen] = useState(false);
+export const ModelHubAndCache: React.FC<ModelHubAndCacheProps> = ({
+  onSelectModel,
+  defaultOpen = false,
+}) => {
+  const [open, setOpen] = useState(defaultOpen);
   const [tab, setTab] = useState<'hub' | 'cache'>('hub');
 
   // Hub search state

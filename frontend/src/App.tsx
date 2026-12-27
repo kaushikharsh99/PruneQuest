@@ -1,13 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Navbar } from './components/Navbar';
+import { Sidebar } from './components/Sidebar';
+import { CommandPalette } from './components/CommandPalette';
+import { RecipeGallery } from './components/RecipeGallery';
+import { ModelHubAndCache } from './components/ModelHubAndCache';
 import { HomePage } from './pages/HomePage';
 import { NewOptimizationPage } from './pages/NewOptimizationPage';
 import { RunningPage } from './pages/RunningPage';
 import { ResultsPage } from './pages/ResultsPage';
 import { LibraryPage } from './pages/LibraryPage';
-import { ActiveOptimization, SystemInfo, RunSummaryItem, StartOptimizationRequest } from './types';
-import { fetchSystemInfo, fetchRuns, fetchActiveOptimization } from './services/api';
+import {
+  ActiveOptimization,
+  PruningRecipe,
+  RunSummaryItem,
+  StartOptimizationRequest,
+  SystemInfo,
+} from './types';
+import { fetchActiveOptimization, fetchRecipes, fetchRuns, fetchSystemInfo } from './services/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { buildRoutePath, parseRoute } from './utils/router';
 import { AlertCircle, Sparkles } from 'lucide-react';
 
 const ACTIVE_POLL_MS = 4000;
@@ -15,13 +25,28 @@ const IDLE_POLL_MS = 15000;
 const SYSTEM_REFRESH_MS = 60000;
 
 export const App: React.FC = () => {
-  const [currentTab, setCurrentTab] = useState<string>('home');
-  const [activeRunId, setActiveRunId] = useState<string | undefined>(undefined);
-  const [selectedResultRunId, setSelectedResultRunId] = useState<string | undefined>(undefined);
+  const initialRoute =
+    typeof window !== 'undefined' ? parseRoute(window.location.pathname) : { tab: 'home' as const };
+  const [currentTab, setCurrentTab] = useState<string>(initialRoute.tab);
+  const [activeRunId, setActiveRunId] = useState<string | undefined>(
+    initialRoute.tab === 'running' ? initialRoute.runId : undefined
+  );
+  const [selectedResultRunId, setSelectedResultRunId] = useState<string | undefined>(
+    initialRoute.tab === 'results' ? initialRoute.runId : undefined
+  );
   const [clonedConfig, setClonedConfig] = useState<Partial<StartOptimizationRequest> | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('pq_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [systemInfo, setSystemInfo] = useState<SystemInfo | undefined>(undefined);
   const [recentRuns, setRecentRuns] = useState<RunSummaryItem[]>([]);
+  const [recipes, setRecipes] = useState<PruningRecipe[]>([]);
   const [activeJob, setActiveJob] = useState<ActiveOptimization>({
     active: false,
     job: null,
@@ -70,7 +95,32 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     loadAppState(true);
+    fetchRecipes().then(setRecipes).catch(() => {});
   }, [loadAppState]);
+
+  // Sync browser Back/Forward history navigation
+  useEffect(() => {
+    const onPopState = () => {
+      const route = parseRoute(window.location.pathname);
+      setCurrentTab(route.tab);
+      if (route.tab === 'running' && route.runId) setActiveRunId(route.runId);
+      if (route.tab === 'results' && route.runId) setSelectedResultRunId(route.runId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Global Cmd+K / Ctrl+K Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     const pollMs = activeJob.active ? ACTIVE_POLL_MS : IDLE_POLL_MS;
@@ -105,29 +155,58 @@ export const App: React.FC = () => {
     };
   }, [activeJob.active, loadAppState]);
 
-  const handleNavigate = (tab: string, runId?: string) => {
+  const handleNavigate = useCallback((tab: string, runId?: string) => {
+    let targetRunId = runId;
     if (tab === 'running') {
       if (runId) setActiveRunId(runId);
-      setCurrentTab('running');
+      else targetRunId = activeRunId || recentRuns[0]?.run_id;
     } else if (tab === 'results') {
       if (runId) setSelectedResultRunId(runId);
-      setCurrentTab('results');
-    } else {
-      setCurrentTab(tab);
+      else targetRunId = selectedResultRunId || recentRuns[0]?.run_id;
     }
+    setCurrentTab(tab);
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      const nextPath = buildRoutePath(tab, targetRunId);
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState({}, '', nextPath);
+      }
+    }
+  }, [activeRunId, selectedResultRunId, recentRuns]);
+
+  const handleToggleCollapse = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('pq_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
   };
 
   const handleStartJob = (runId: string) => {
     setClonedConfig(null);
     setActiveRunId(runId);
-    setCurrentTab('running');
+    handleNavigate('running', runId);
     loadAppState(false);
   };
 
-  const handleCloneConfig = (cfg: Partial<StartOptimizationRequest>) => {
+  const handleCloneConfig = useCallback((cfg: Partial<StartOptimizationRequest>) => {
     setClonedConfig(cfg);
-    setCurrentTab('new');
-  };
+    handleNavigate('new');
+  }, [handleNavigate]);
+
+  const handleSelectRecipe = useCallback((recipe: PruningRecipe) => {
+    handleCloneConfig({
+      model_id: recipe.model_id,
+      benchmark: recipe.benchmark,
+      retain: recipe.retain,
+      preset: recipe.preset,
+      strategy: recipe.strategy,
+      device: recipe.recommended_device,
+    });
+  }, [handleCloneConfig]);
 
   const runningRunId = activeRunId || recentRuns[0]?.run_id;
   const resultsRunId = selectedResultRunId || recentRuns[0]?.run_id;
@@ -148,91 +227,156 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-surface-50 text-stone-800 flex flex-col font-sans selection:bg-sage-200">
-      <Navbar
+    <div className="min-h-screen bg-surface-50 text-stone-800 flex flex-col lg:flex-row font-sans selection:bg-sage-200">
+      <Sidebar
         currentTab={currentTab}
-        onSelectTab={handleNavigate}
+        onNavigate={handleNavigate}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
         hasActiveJob={activeJob.active}
         activeRunId={activeJob.active && activeJob.job ? activeJob.job.run_id : activeRunId}
+        latestRunId={resultsRunId}
         systemInfo={systemInfo}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleCollapse}
       />
 
-      {apiError && (
-        <div role="alert" className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950">
-          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5 text-amber-700 flex-shrink-0" />
-              <span>{apiError}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => loadAppState(true)}
-              className="font-semibold underline hover:text-amber-800 flex-shrink-0"
-            >
-              Retry
-            </button>
+      <div className="flex-1 flex flex-col min-w-0">
+        {apiError && (
+          <div role="alert" className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950">
+            <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-700 flex-shrink-0" />
+                <span>{apiError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => loadAppState(true)}
+                className="font-semibold underline hover:text-amber-800 flex-shrink-0"
+              >
+                Retry
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-        <ErrorBoundary>
-          {currentTab === 'home' && (
-            <HomePage
-              systemInfo={systemInfo}
-              recentRuns={recentRuns}
-              activeJob={activeJob}
-              onNavigate={handleNavigate}
-            />
-          )}
-
-          {currentTab === 'new' && (
-            <NewOptimizationPage
-              key={clonedConfig ? JSON.stringify(clonedConfig) : 'default-new'}
-              onStartJob={handleStartJob}
-              systemInfo={systemInfo}
-              initialConfig={clonedConfig}
-            />
-          )}
-
-          {currentTab === 'running' &&
-            (runningRunId ? (
-              <RunningPage
-                key={runningRunId}
-                runId={runningRunId}
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+          <ErrorBoundary>
+            {currentTab === 'home' && (
+              <HomePage
+                systemInfo={systemInfo}
+                recentRuns={recentRuns}
+                activeJob={activeJob}
                 onNavigate={handleNavigate}
               />
-            ) : (
-              renderEmptyRunState(
-                'No active optimization yet',
-                'Start a pruning run to stream live candidate evaluations and metrics here.'
-              )
-            ))}
+            )}
 
-          {currentTab === 'results' &&
-            (resultsRunId ? (
-              <ResultsPage
-                key={resultsRunId}
-                runId={resultsRunId}
-                onNavigate={handleNavigate}
-                onCloneConfig={handleCloneConfig}
+            {currentTab === 'new' && (
+              <NewOptimizationPage
+                key={clonedConfig ? JSON.stringify(clonedConfig) : 'default-new'}
+                onStartJob={handleStartJob}
+                systemInfo={systemInfo}
+                initialConfig={clonedConfig}
               />
-            ) : (
-              renderEmptyRunState(
-                'No completed runs to inspect',
-                'Run your first optimization to inspect checkpoints, export GGUF, and test prompts.'
-              )
-            ))}
+            )}
 
-          {currentTab === 'library' && (
-            <LibraryPage onNavigate={handleNavigate} onCloneConfig={handleCloneConfig} />
-          )}
-        </ErrorBoundary>
-      </main>
+            {currentTab === 'recipes' && (
+              <div className="max-w-5xl mx-auto space-y-6">
+                <div>
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                    Recipe Gallery
+                  </h1>
+                  <p className="text-sm text-stone-500 mt-1">
+                    Pick a curated pruning configuration to pre-fill New Optimization.
+                  </p>
+                </div>
+                <RecipeGallery recipes={recipes} selectedRecipeId={null} onSelect={handleSelectRecipe} />
+              </div>
+            )}
 
-      <footer className="border-t border-surface-border bg-surface-50/50 py-6 text-center text-xs text-stone-400">
-        <p>PruneQuest Studio — Local-First Autonomous LLM Compression</p>
-      </footer>
+            {currentTab === 'running' &&
+              (runningRunId ? (
+                <RunningPage
+                  key={runningRunId}
+                  runId={runningRunId}
+                  onNavigate={handleNavigate}
+                />
+              ) : (
+                renderEmptyRunState(
+                  'No active optimization yet',
+                  'Start a pruning run to stream live candidate evaluations and metrics here.'
+                )
+              ))}
+
+            {currentTab === 'results' &&
+              (resultsRunId ? (
+                <ResultsPage
+                  key={resultsRunId}
+                  runId={resultsRunId}
+                  onNavigate={handleNavigate}
+                  onCloneConfig={handleCloneConfig}
+                />
+              ) : (
+                renderEmptyRunState(
+                  'No completed runs to inspect',
+                  'Run your first optimization to inspect checkpoints, export GGUF, and test prompts.'
+                )
+              ))}
+
+            {currentTab === 'library' && (
+              <LibraryPage onNavigate={handleNavigate} onCloneConfig={handleCloneConfig} />
+            )}
+
+            {currentTab === 'models' && (
+              <div className="max-w-5xl mx-auto space-y-6">
+                <div>
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                    Models &amp; Local Cache
+                  </h1>
+                  <p className="text-sm text-stone-500 mt-1">
+                    Search Hugging Face Hub and manage cached model weights or intermediate checkpoints.
+                  </p>
+                </div>
+                <ModelHubAndCache
+                  defaultOpen
+                  onSelectModel={(modelId) => handleCloneConfig({ model_id: modelId })}
+                />
+              </div>
+            )}
+
+            {currentTab === 'settings' && (
+              <div className="max-w-4xl mx-auto space-y-6">
+                <div>
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                    Settings &amp; Environment
+                  </h1>
+                  <p className="text-sm text-stone-500 mt-1">
+                    Hardware snapshot and Studio workspace info.
+                  </p>
+                </div>
+                <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm text-xs space-y-2">
+                  <p><span className="font-semibold text-stone-700">Device:</span> {systemInfo?.device_name || 'Detecting…'}</p>
+                  <p><span className="font-semibold text-stone-700">PyTorch:</span> {systemInfo?.torch_version || '—'}</p>
+                  <p><span className="font-semibold text-stone-700">Python:</span> {systemInfo?.python_version || '—'}</p>
+                  <p><span className="font-semibold text-stone-700">Free Disk:</span> {systemInfo?.free_disk_gb != null ? `${systemInfo.free_disk_gb} GB` : '—'}</p>
+                </div>
+              </div>
+            )}
+          </ErrorBoundary>
+        </main>
+
+        <footer className="border-t border-surface-border bg-surface-50/50 py-6 text-center text-xs text-stone-400">
+          <p>PruneQuest Studio — Local-First Autonomous LLM Compression</p>
+        </footer>
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        runs={recentRuns}
+        recipes={recipes}
+        onNavigate={handleNavigate}
+        onSelectRecipe={handleSelectRecipe}
+      />
     </div>
   );
 };
