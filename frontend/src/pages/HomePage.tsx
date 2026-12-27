@@ -1,6 +1,6 @@
 import React from 'react';
 import { Sparkles, ArrowRight, HardDrive, CheckCircle2, Zap, ShieldCheck } from 'lucide-react';
-import { ActiveOptimization, SystemInfo, RunSummaryItem } from '../types';
+import { ActiveOptimization, PruningRecipe, RunSummaryItem, SystemInfo } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import { MetricCard } from '../components/MetricCard';
 import { formatDeviceLabel, formatDeviceMemory, isZeroBaselineRun } from '../utils/formatters';
@@ -9,14 +9,18 @@ interface HomePageProps {
   systemInfo?: SystemInfo;
   recentRuns: RunSummaryItem[];
   activeJob: ActiveOptimization;
+  recipes?: PruningRecipe[];
   onNavigate: (tab: string, runId?: string) => void;
+  onSelectRecipe?: (recipe: PruningRecipe) => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
   systemInfo,
   recentRuns,
   activeJob,
+  recipes = [],
   onNavigate,
+  onSelectRecipe,
 }) => {
   const retentionTarget = activeJob.active
     ? activeJob.job.retention_target_pct
@@ -115,6 +119,107 @@ export const HomePage: React.FC<HomePageProps> = ({
           icon={<HardDrive className="w-4 h-4 text-sage-600" />}
         />
       </div>
+
+      {/* Onboarding Checklist & Disk Snapshot (#243) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="lg:col-span-2 bg-white border border-surface-border rounded-xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-stone-900">Quick-Start Checklist</h2>
+            <span className="text-[11px] font-mono text-stone-500">
+              {completedRuns.length > 0 ? 'Active workspace' : 'First-run setup'}
+            </span>
+          </div>
+          <ol className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            {[
+              { done: Boolean(systemInfo), label: 'Check GPU, drivers & extras', tab: 'settings' },
+              { done: recentRuns.length > 0, label: 'Pick a model or starter recipe', tab: 'recipes' },
+              { done: recentRuns.length > 0, label: 'Launch a pruning optimization', tab: 'new' },
+              { done: completedRuns.length > 0, label: 'Export GGUF or run Model Battle', tab: 'library' },
+            ].map((step, idx) => (
+              <li key={step.label}>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(step.tab)}
+                  className="w-full text-left flex items-center gap-2.5 rounded-lg border border-surface-border bg-surface-50 hover:bg-sage-50 px-3 py-2 transition-colors"
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full text-[10px] font-bold inline-flex items-center justify-center shrink-0 ${
+                      step.done
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-surface-200 text-stone-600'
+                    }`}
+                  >
+                    {step.done ? '✓' : idx + 1}
+                  </span>
+                  <span className={step.done ? 'text-stone-500 line-through' : 'text-stone-800 font-medium'}>
+                    {step.label}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+
+        <div className="bg-white border border-surface-border rounded-xl p-5 shadow-sm flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-stone-900 inline-flex items-center gap-1.5">
+              <HardDrive className="w-4 h-4 text-sage-700" />
+              Storage &amp; Model Cache
+            </h2>
+            <p className="text-xs text-stone-600">
+              Free disk:{' '}
+              <span className="font-mono font-bold text-stone-900">
+                {systemInfo?.free_disk_gb != null ? `${systemInfo.free_disk_gb} GB` : '—'}
+              </span>
+            </p>
+            <p className="text-[11px] text-stone-500">
+              Search Hugging Face Hub or clear intermediate run checkpoints safely.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('models')}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-50 hover:bg-surface-100 px-3 py-2 text-xs font-semibold text-stone-800"
+          >
+            <span>Open Models &amp; Cache</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Starter Recipes Row */}
+      {recipes.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-stone-900">Starter Recipes</h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('recipes')}
+              className="text-xs font-semibold text-sage-700 hover:text-sage-900"
+            >
+              Browse All →
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {recipes.slice(0, 3).map((recipe) => (
+              <button
+                key={recipe.id}
+                type="button"
+                onClick={() => (onSelectRecipe ? onSelectRecipe(recipe) : onNavigate('recipes'))}
+                className="text-left bg-white border border-surface-border hover:border-sage-400 rounded-xl p-4 shadow-sm space-y-1.5 transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-stone-900 truncate">{recipe.title}</span>
+                  <span className="text-[10px] font-mono bg-sage-100 text-sage-900 px-1.5 py-0.5 rounded shrink-0">
+                    {recipe.params_label}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-500 line-clamp-2">{recipe.description}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Recent Experiments */}
       <div className="bg-white border border-surface-border rounded-xl p-6 shadow-sm">

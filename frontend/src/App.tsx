@@ -320,7 +320,9 @@ export const App: React.FC = () => {
                 systemInfo={systemInfo}
                 recentRuns={recentRuns}
                 activeJob={activeJob}
+                recipes={recipes}
                 onNavigate={handleNavigate}
+                onSelectRecipe={handleSelectRecipe}
               />
             )}
 

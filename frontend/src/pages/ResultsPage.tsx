@@ -43,12 +43,12 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate, onC
   const [copiedSnippet, setCopiedSnippet] = useState<boolean>(false);
   const [copiedPath, setCopiedPath] = useState<boolean>(false);
   const [reportMarkdown, setReportMarkdown] = useState<string | null>(null);
-  const [showMarkdownModal, setShowMarkdownModal] = useState<boolean>(false);
   const [artifacts, setArtifacts] = useState<RunArtifactsResponse | null>(null);
   const [frontier, setFrontier] = useState<FrontierCheckpoint[]>([]);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [activeArtifactTab, setActiveArtifactTab] = useState<'config' | 'history' | 'pareto'>('config');
+  const [resultTab, setResultTab] = useState<'summary' | 'pareto' | 'export' | 'prompt' | 'artifacts' | 'report'>('summary');
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -287,6 +287,9 @@ model = AutoModelForCausalLM.from_pretrained(
   }
 
   const zeroBaseline = details.original_parameters > 0 && details.baseline_accuracy <= 0;
+  const origGbEst = (details.original_parameters * 2) / 1e9;
+  const finalGbEst = (details.final_parameters * 2) / 1e9;
+  const accDeltaPp = (details.final_accuracy - details.baseline_accuracy) * 100;
 
   return (
     <div className="max-w-5xl mx-auto space-y-8">
@@ -434,8 +437,68 @@ model = AutoModelForCausalLM.from_pretrained(
 
       {zeroBaseline && <ZeroBaselineBanner benchmark={details.benchmark} />}
 
+      {/* Tabbed Results Navigation (#243) */}
+      <div className="flex flex-wrap items-center gap-1.5 bg-white border border-surface-border rounded-2xl p-2 shadow-sm">
+        {(
+          [
+            ['summary', 'Summary'],
+            ['pareto', `Pareto (${frontier.length})`],
+            ['export', 'Export'],
+            ['prompt', 'Prompt Test'],
+            ['artifacts', 'Artifacts'],
+            ['report', 'Report'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setResultTab(id)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              resultTab === id
+                ? 'bg-sage-700 text-white shadow-sm'
+                : 'text-stone-600 hover:bg-surface-100 hover:text-stone-900'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Before → After Weight & Quality Delta Strip */}
+      {resultTab === 'summary' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
+            <span className="text-[10px] uppercase font-bold text-stone-400">Est. FP16 Weight Size</span>
+            <p className="font-mono font-bold text-stone-900 text-base mt-1">
+              {origGbEst.toFixed(2)} GB → {finalGbEst.toFixed(2)} GB
+            </p>
+            <p className="text-[11px] text-stone-500 mt-0.5">
+              Est. savings: {Math.max(0, origGbEst - finalGbEst).toFixed(2)} GB
+            </p>
+          </div>
+          <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
+            <span className="text-[10px] uppercase font-bold text-stone-400">Accuracy Delta</span>
+            <p className={`font-mono font-bold text-base mt-1 ${accDeltaPp >= -1 ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {accDeltaPp >= 0 ? '+' : ''}{accDeltaPp.toFixed(2)} pp
+            </p>
+            <p className="text-[11px] text-stone-500 mt-0.5">
+              {(details.baseline_accuracy * 100).toFixed(1)}% → {(details.final_accuracy * 100).toFixed(1)}% on {details.benchmark}
+            </p>
+          </div>
+          <div className="bg-white border border-surface-border rounded-xl p-4 shadow-sm">
+            <span className="text-[10px] uppercase font-bold text-stone-400">Parameters Removed</span>
+            <p className="font-mono font-bold text-stone-900 text-base mt-1">
+              {(details.parameters_pruned / 1e6).toFixed(1)}M
+            </p>
+            <p className="text-[11px] text-stone-500 mt-0.5">
+              Strategy: <span className="uppercase font-semibold">{details.strategy}</span> · Preset: {details.preset}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Run Notes, Label, Tags & Pin (#238) */}
-      <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-3 text-xs">
+      {resultTab === 'summary' && <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-3 text-xs">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-stone-900">Run Label, Notes &amp; Tags</h2>
           <button
@@ -494,10 +557,10 @@ model = AutoModelForCausalLM.from_pretrained(
           </button>
           {metaSavedMsg && <span className="text-emerald-700 font-semibold">{metaSavedMsg}</span>}
         </div>
-      </div>
+      </div>}
 
       {/* Deployment & Checkpoint Card */}
-      {bestCheckpointPath ? (
+      {resultTab === 'summary' && (bestCheckpointPath ? (
         <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -556,15 +619,25 @@ model = AutoModelForCausalLM.from_pretrained(
         </div>
       ) : (
         <p className="text-sm text-stone-600">No best checkpoint is available for this run.</p>
-      )}
+      ))}
 
       {/* Quantized Export (GGUF / BnB / GPTQ / AWQ) & Prompt Smoke Test */}
-      {bestCheckpointPath && (
-        <ExportAndTestPanel runId={runId} modelId={details.model_id} />
+      {(resultTab === 'export' || resultTab === 'prompt') && bestCheckpointPath && (
+        <ExportAndTestPanel
+          key={`export-panel-${resultTab}`}
+          runId={runId}
+          modelId={details.model_id}
+          initialTab={resultTab}
+        />
+      )}
+      {(resultTab === 'export' || resultTab === 'prompt') && !bestCheckpointPath && (
+        <p className="text-sm text-stone-600 bg-white border border-surface-border rounded-2xl p-6">
+          No best checkpoint is available for export or prompt testing on this run.
+        </p>
       )}
 
       {/* Pareto Frontier Checkpoints (#81) */}
-      {frontier.length > 0 && (
+      {resultTab === 'pareto' && (frontier.length > 0 ? (
         <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-3 overflow-x-auto">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-stone-900">Pareto Frontier Checkpoints</h2>
@@ -603,10 +676,14 @@ model = AutoModelForCausalLM.from_pretrained(
             </tbody>
           </table>
         </div>
-      )}
+      ) : (
+        <p className="text-sm text-stone-600 bg-white border border-surface-border rounded-2xl p-6">
+          No Pareto frontier checkpoints were recorded for this run.
+        </p>
+      ))}
 
       {/* Inspectable Run Artifacts */}
-      {artifacts && (artifacts.resolved_config_yaml || artifacts.history_csv || artifacts.pareto_frontier_json) && (
+      {resultTab === 'artifacts' && (artifacts && (artifacts.resolved_config_yaml || artifacts.history_csv || artifacts.pareto_frontier_json) ? (
         <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-bold text-stone-900">Inspectable Run Artifacts</h2>
@@ -676,27 +753,35 @@ model = AutoModelForCausalLM.from_pretrained(
                 : artifacts.pareto_frontier_json || 'Not available'}
           </pre>
         </div>
-      )}
+      ) : (
+        <p className="text-sm text-stone-600 bg-white border border-surface-border rounded-2xl p-6">
+          No inspectable run artifacts found on disk for this run.
+        </p>
+      ))}
 
       {/* Markdown Report Preview (if available) */}
-      {reportMarkdown && (
+      {resultTab === 'report' && (reportMarkdown ? (
         <div className="bg-white border border-surface-border rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-stone-900">Summary Report</h2>
-            <button
-              onClick={() => setShowMarkdownModal(!showMarkdownModal)}
-              className="text-xs text-sage-700 font-semibold hover:text-sage-900"
+            <a
+              href={getArtifactDownloadUrl(runId, 'summary.md')}
+              download
+              className="text-xs text-sage-700 font-semibold hover:text-sage-900 inline-flex items-center gap-1"
             >
-              {showMarkdownModal ? 'Hide Report Preview' : 'Show Report Preview'}
-            </button>
+              <Download className="w-3.5 h-3.5" />
+              Download summary.md
+            </a>
           </div>
-          {showMarkdownModal && (
-            <Suspense fallback={<p className="text-xs text-stone-500">Loading report preview…</p>}>
-              <ReportMarkdown source={reportMarkdown} />
-            </Suspense>
-          )}
+          <Suspense fallback={<p className="text-xs text-stone-500">Loading report preview…</p>}>
+            <ReportMarkdown source={reportMarkdown} />
+          </Suspense>
         </div>
-      )}
+      ) : (
+        <p className="text-sm text-stone-600 bg-white border border-surface-border rounded-2xl p-6">
+          No Markdown summary report was generated for this run.
+        </p>
+      ))}
     </div>
   );
 };
