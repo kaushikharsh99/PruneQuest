@@ -21,6 +21,16 @@ class DatasetInspector:
     Unified inspector for discovery, field detection, schema preview, and safety validation.
     """
 
+    @staticmethod
+    def _preview_target(value: Any, scorer: str) -> str:
+        if scorer == "tool_call_accuracy" and not isinstance(value, str):
+            try:
+                from prunequest.benchmarks.tool_calls import serialize_tool_reference
+                return serialize_tool_reference(value)
+            except BenchmarkError:
+                pass
+        return str(value)
+
     @classmethod
     def inspect(
         cls,
@@ -46,11 +56,15 @@ class DatasetInspector:
 
         task_type, task_reason = TaskTypeDetector.detect(schema_info, inp_col, tgt_col)
         scorer_name, higher_is_better, scorer_warnings = ScorerRegistry.resolve_scorer(task_type, explicit_metric)
+        if scorer_name == "tool_call_accuracy":
+            sample_rows, total_samples, detected_splits = DatasetSourceResolver.read_preview_records(
+                resolved, limit=50, preserve_json_numbers=True
+            )
 
         previews = []
         for idx, row in enumerate(sample_rows[:3]):
             val_in = str(row.get(inp_col, "")) if inp_col else ""
-            val_tgt = str(row.get(tgt_col, "")) if tgt_col else ""
+            val_tgt = cls._preview_target(row.get(tgt_col, ""), scorer_name) if tgt_col else ""
             choices = row.get("choices") or row.get("options")
             p_item = DatasetPreviewer.format_preview_item(
                 sample_id=str(row.get("id", idx)),
@@ -58,7 +72,7 @@ class DatasetInspector:
                 target_text=val_tgt,
                 task_type=task_type.value,
                 scorer=scorer_name,
-                choices=choices if isinstance(choices, list) else None,
+                choices=choices if isinstance(choices, list) and scorer_name != "tool_call_accuracy" else None,
             )
             previews.append(p_item)
 
@@ -107,7 +121,10 @@ class DatasetInspector:
             explicit_target=explicit_target,
         )
         resolved = DatasetSourceResolver.resolve(source, split=split)
-        sample_rows, _, _ = DatasetSourceResolver.read_preview_records(resolved, limit=limit)
+        sample_rows, _, _ = DatasetSourceResolver.read_preview_records(
+            resolved, limit=limit,
+            **({"preserve_json_numbers": True} if inspection.proposed_scorer == "tool_call_accuracy" else {})
+        )
 
         inp_col = inspection.input_column
         tgt_col = inspection.target_column
@@ -121,7 +138,7 @@ class DatasetInspector:
         previews = []
         for idx, row in enumerate(sample_rows[:limit]):
             val_in = str(row.get(inp_col, ""))
-            val_tgt = str(row.get(tgt_col, ""))
+            val_tgt = cls._preview_target(row.get(tgt_col, ""), inspection.proposed_scorer)
             choices = row.get("choices") or row.get("options")
             item = DatasetPreviewer.format_preview_item(
                 sample_id=str(row.get("id", idx)),
@@ -131,7 +148,7 @@ class DatasetInspector:
                 scorer=inspection.proposed_scorer,
                 template=prompt_template,
                 system_prompt=system_prompt,
-                choices=choices if isinstance(choices, list) else None,
+                choices=choices if isinstance(choices, list) and inspection.proposed_scorer != "tool_call_accuracy" else None,
             )
             previews.append(item)
         return previews
@@ -202,11 +219,15 @@ class DatasetInspector:
         if task_type.value == "unsupported":
             errors.append(task_reason)
 
+        scorer_name = explicit_metric or "unknown"
         try:
             scorer_name, higher_is_better, scorer_warns = ScorerRegistry.resolve_scorer(task_type, explicit_metric)
             warnings.extend(scorer_warns)
+            if scorer_name == "tool_call_accuracy":
+                sample_rows, total_count, _ = DatasetSourceResolver.read_preview_records(
+                    resolved, limit=inspection_limit, preserve_json_numbers=True
+                )
         except Exception as e:
-            scorer_name = explicit_metric or "unknown"
             errors.append(str(e))
 
         if inp_col and tgt_col and not errors:
@@ -245,7 +266,8 @@ class DatasetInspector:
                 # Subsequent fixed-size windows, advancing the offset each time.
                 while len(valid_raw_records) < needed and not source_exhausted:
                     more_rows, total_count, _ = DatasetSourceResolver.read_preview_records(
-                        resolved, limit=inspection_limit, offset=offset
+                        resolved, limit=inspection_limit, offset=offset,
+                        **({"preserve_json_numbers": True} if scorer_name == "tool_call_accuracy" else {})
                     )
                     if not more_rows:
                         source_exhausted = True

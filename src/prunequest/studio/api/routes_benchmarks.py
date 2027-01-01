@@ -439,6 +439,16 @@ def run_baseline_sanity_check(req: BaselineSanityRequest):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    if (
+        (req.scorer or "").strip().lower() in {"tool_call_accuracy", "needle_recall"}
+        or inspection.proposed_scorer == "tool_call_accuracy"
+        or req.source.strip().lower() == "long_context_retrieval"
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Studio sanity check uses truncated previews. Evaluate tool calls and long-context retrieval via the native CLI or Python benchmark instead.",
+        )
+
     if not samples:
         raise HTTPException(status_code=400, detail="Dataset returned zero samples to check.")
 

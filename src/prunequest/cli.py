@@ -468,7 +468,7 @@ def optimize_cmd(
     dataset: Optional[str] = typer.Option(None, "--dataset", "-D", help="Custom evaluation dataset path (.jsonl, .csv, .parquet) or Hugging Face dataset ID"),
     input_column: Optional[str] = typer.Option(None, "--input-column", help="Explicit input/prompt column name"),
     target_column: Optional[str] = typer.Option(None, "--target-column", help="Explicit target/gold answer column name"),
-    metric: Optional[str] = typer.Option(None, "--metric", help="Explicit evaluation metric (exact_match, normalized_match, numeric_exact_match, math_verify, multiple_choice)"),
+    metric: Optional[str] = typer.Option(None, "--metric", help="Explicit evaluation metric (e.g. exact_match, normalized_match, numeric_exact_match, math_verify, multiple_choice, tool_call_accuracy, needle_recall)"),
     calibration_dataset: Optional[str] = typer.Option(None, "--calibration-dataset", help="Optional separate calibration dataset path or ID"),
     recover: bool = typer.Option(False, "--recover", help="Run post-pruning LoRA/distillation recovery fine-tuning"),
     recover_method: str = typer.Option("lora", "--recover-method", help="Recovery method: lora | distillation"),

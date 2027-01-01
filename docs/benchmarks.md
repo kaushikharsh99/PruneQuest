@@ -66,6 +66,130 @@ prunequest benchmarks preview --spec path/to/benchmark.yaml --limit 3
 
 Supported dataset sources and scorers are determined by the spec compiler and dataset library versions. Do not infer support from a YAML example alone.
 
+## Structured tool-call accuracy
+
+Use the native `tool_call_accuracy` scorer for JSON function-call predictions.
+A dataset can store the expected call as a nested JSON object/array or as a JSON
+string. For example, a JSONL row (with the expected tool schema supplied only
+in the reference) might be:
+
+```json
+{"question":"Call lookup with id 17. Reply with JSON only.","answer":{"calls":[{"name":"lookup","arguments":{"id":17}}],"schemas":{"lookup":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}}}}
+```
+
+Select the scorer explicitly in a native BenchmarkSpec, or use automatic
+dataset inspection for well-formed structured call references:
+
+```yaml
+version: 1
+name: lookup_tools
+dataset:
+  source: jsonl
+  path: ./tool_calls.jsonl
+  fields:
+    input: question
+    target: answer
+task:
+  type: tool_call
+  prompt_template: "{{ input }}"
+generation:
+  max_new_tokens: 128
+scoring:
+  metric: tool_call_accuracy
+  higher_is_better: true
+optimization:
+  metric: tool_call_accuracy
+  retention: 0.99
+```
+
+A valid prediction is a call object `{"name":"lookup","arguments":{"id":17}}`,
+an ordered array of call objects, or an envelope `{"calls":[...]}` /
+`{"tool_calls":[...]}`. OpenAI-style `{"type":"function","function":{...}}`
+wrappers and JSON-encoded argument strings are supported. Use `[]` where no
+function call is expected. The entire answer must be valid JSON; Markdown or
+prose around the JSON, duplicate object keys and partial JSON count as misses.
+Tool-call JSON is bounded to 128 Ki characters, 64 levels of nesting and 128 calls;
+reference JSON must also satisfy those limits.
+Whitespace and object-key order do not affect equality, and equivalent finite
+JSON numbers compare exactly. Strings are case-sensitive, arrays/calls are
+ordered, and booleans never count as numeric values. Each sample is correct
+only when all expected calls and arguments match with no extra calls.
+
+Optional reference `schemas` maps tool names to JSON Schema Draft 2020-12
+objects. These are trusted dataset annotations, not model-generated schemas.
+Only local fragment references to declared schema locations (such as `$defs`)
+are allowed; remote schema fetching is disabled and nested resource/dialect
+declarations are rejected. The scorer validates the
+reference arguments against these schemas; a matching generated call therefore
+meets the schema. Incorrect generated calls are graded by typed comparison,
+not passed through arbitrary reference regexes or recursive validators. The
+scorer never invokes tools or executes generated text. Malformed reference
+data fails validation rather than penalizing the model. Generation records
+include `tool_call_score` with error codes, argument paths, expected/predicted/
+matched counts. Direct use:
+
+```python
+from prunequest.benchmarks import score_tool_calls
+
+result = score_tool_calls(
+    '{"name":"lookup","arguments":{"id":"17"}}',
+    '{"name":"lookup","arguments":{"id":17}}',
+)
+assert not result.correct
+assert result.issues[0].code.value == "argument_type"
+```
+
+## Synthetic long-context retrieval
+
+The native `long_context_retrieval` benchmark generates a deterministic
+needle-in-a-haystack corpus with unique codes and distractor records. It
+supports the usual calibration, screening, dev, smoke, acceptance and held-out
+test split labels, with independent split namespaces. Use dev for acceptance
+and test only for held-out assessment. The default grid has 256, 1,024 and
+4,096 **context words** at 0%, 25%, 50%, 75% and 100% needle depth. These
+word lengths are tokenizer-independent, not a claim of exact model token
+length; every evaluated record reports the actual prompt token count including
+the retrieval question. A prompt exceeding the model/tokenizer's reported
+context budget raises an error rather than quietly truncating a needle.
+
+Discover or run the default benchmark:
+
+```bash
+prunequest benchmarks list
+prunequest benchmarks search long_context
+prunequest baseline --model ./local-model --benchmark long_context_retrieval --split dev --samples 15 --device cpu
+```
+
+For a configurable grid through the Python API:
+
+```python
+from prunequest.benchmarks import LongContextRetrievalBenchmark
+
+bench = LongContextRetrievalBenchmark(
+    seed=42,
+    context_lengths=(1024, 4096, 16384),  # words, not tokens
+    depth_percentages=(0, 25, 50, 75, 100),
+    test_samples_per_cell=2,
+    max_new_tokens=32,
+)
+bench.load_data(calibration_size=15, screening_size=15, dev_size=30)
+# result = bench.evaluate(model, tokenizer, split_name="dev", device="cpu")
+# matrix = bench.recall_matrix(result.records)
+```
+
+Cells include `recall`, `correct`, `samples`, and min/max observed
+`prompt_tokens`. Unsampled cells report `recall=None` (not 0% recall).
+`EvaluationResult.accuracy` is exact retrieval accuracy across evaluated
+samples; `metrics` exposes observed cell scores and sample counts as
+`recall_words_{length}_depth_{depth}` and
+`samples_words_{length}_depth_{depth}`. Generation records retain the length,
+depth, actual needle position, and token count for computing a recall matrix
+from saved JSONL results. Studio preview-based sanity scoring is not supported for these two scorers;
+use native CLI or Python evaluation to avoid truncated prompts/targets.
+The synthetic grid is an offline retrieval probe,
+not a measurement of every real long-context capability. Large word grids
+are bounded in memory; reduce lengths or partition sizes if the guard trips.
+
 ## Interpreting results
 
 Benchmark scores are estimates over sampled data and can vary with generation settings, prompt templates, and dataset revisions. A retention threshold is an optimization constraint, not a guarantee of generalization. Report sample counts and configuration with any result you publish.

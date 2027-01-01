@@ -168,6 +168,8 @@ class DatasetSourceResolver:
         resolved: ResolvedDatasetSource,
         limit: int = 50,
         offset: int = 0,
+        *,
+        preserve_json_numbers: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Optional[int], List[str]]:
         """
         Reads a bounded sample of records, total sample count, and detected splits without loading full weights/datasets.
@@ -180,13 +182,14 @@ class DatasetSourceResolver:
         """
         if resolved.source_type == DatasetSourceType.LOCAL_FILE:
             return cls._read_local_records(
-                resolved.path_or_id, resolved.file_format, limit=limit, split=resolved.split, offset=offset
+                resolved.path_or_id, resolved.file_format, limit=limit, split=resolved.split, offset=offset,
+                **({"preserve_json_numbers": True} if preserve_json_numbers else {})
             )
         elif resolved.source_type == DatasetSourceType.BENCHMARK_SPEC:
             from prunequest.benchmarks.spec import BenchmarkSpec
             spec = BenchmarkSpec.from_yaml(resolved.path_or_id)
             inner_resolved = cls.resolve(spec.dataset.path, split=resolved.split)
-            return cls.read_preview_records(inner_resolved, limit=limit, offset=offset)
+            return cls.read_preview_records(inner_resolved, limit=limit, offset=offset, **({"preserve_json_numbers": True} if preserve_json_numbers else {}))
         elif resolved.source_type == DatasetSourceType.HUGGINGFACE:
             return cls._read_huggingface_records(resolved, limit=limit, offset=offset)
         elif resolved.source_type == DatasetSourceType.REGISTERED_BENCHMARK:
@@ -223,7 +226,14 @@ class DatasetSourceResolver:
         limit: int = 50,
         split: Optional[str] = None,
         offset: int = 0,
+        *,
+        preserve_json_numbers: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Optional[int], List[str]]:
+        if preserve_json_numbers:
+            from prunequest.benchmarks.tool_calls import load_tool_dataset_json
+            parse_json = load_tool_dataset_json
+        else:
+            parse_json = json.loads
         if file_format in ("jsonl", "csv", "parquet") and split not in (None, "all"):
             raise BenchmarkError(f"Split '{split}' is not available in {path}; available split: all")
         if file_format == "jsonl":
@@ -240,11 +250,11 @@ class DatasetSourceResolver:
                         skipped += 1
                         continue
                     if len(records) < limit:
-                        records.append(json.loads(s_line))
+                        records.append(parse_json(s_line))
             return records, total, ["all"]
         elif file_format == "json":
             with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                data = parse_json(f.read()) if preserve_json_numbers else json.load(f)
             if isinstance(data, list):
                 if split not in (None, "all"):
                     raise BenchmarkError(f"Split '{split}' is not available in {path}; available split: all")
@@ -316,7 +326,7 @@ class DatasetSourceResolver:
                 if f.endswith((".jsonl", ".json", ".csv", ".parquet")) and (split is None or os.path.splitext(f)[0] == split):
                     sub_fmt = f.split(".")[-1]
                     # The split was already used to select the file; do not re-pass it.
-                    return cls._read_local_records(os.path.join(path, f), sub_fmt, limit=limit, offset=offset)
+                    return cls._read_local_records(os.path.join(path, f), sub_fmt, limit=limit, offset=offset, **({"preserve_json_numbers": True} if preserve_json_numbers else {}))
             if split is not None:
                 raise BenchmarkError(f"Split '{split}' is not available in {path}")
 

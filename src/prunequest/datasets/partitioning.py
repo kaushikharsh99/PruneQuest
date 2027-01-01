@@ -35,7 +35,9 @@ class DatasetPartitioner:
         """
         # Validate required columns and filter malformed records, reusing the
         # shared normalization/deduplication semantics.
-        valid_samples = list(cls._iter_valid_unique(raw_records, input_col, target_col))
+        valid_samples = list(cls._iter_valid_unique(raw_records, input_col, target_col, scorer=scorer))
+        if scorer == "tool_call_accuracy" and len({sample.id for sample in valid_samples}) != len(valid_samples):
+            raise BenchmarkError("Tool-call dataset contains duplicate sample IDs.")
         total_valid = len(valid_samples)
         needed = calibration_size + screening_size + dev_size
 
@@ -152,6 +154,7 @@ class DatasetPartitioner:
         input_col: str,
         target_col: str,
         seen_hashes: Optional[set] = None,
+        scorer: Optional[str] = None,
     ):
         """Yield valid unique BenchmarkSamples reusing partition normalization/dedup semantics.
 
@@ -161,7 +164,11 @@ class DatasetPartitioner:
         """
         for idx, r in cls._iter_valid_unique_rows(raw_records, input_col, target_col, seen_hashes=seen_hashes):
             val_in = str(r[input_col]).strip()
-            val_tgt = str(r[target_col]).strip()
+            if scorer == "tool_call_accuracy":
+                from prunequest.benchmarks.tool_calls import serialize_tool_reference
+                val_tgt = serialize_tool_reference(r[target_col])
+            else:
+                val_tgt = str(r[target_col]).strip()
             sample_id = str(r.get("id", idx))
             yield BenchmarkSample(id=sample_id, question=val_in, gold_answer=val_tgt)
 

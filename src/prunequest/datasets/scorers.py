@@ -73,6 +73,22 @@ REGISTRY: Dict[str, ScorerMetadata] = {
         dependencies=[],
         description="Extracts answer candidate using a specified regular expression pattern.",
     ),
+    "tool_call_accuracy": ScorerMetadata(
+        name="tool_call_accuracy",
+        task_compatibility=[TaskType.TOOL_CALL],
+        higher_is_better=True,
+        is_bounded_0_1=True,
+        dependencies=["jsonschema"],
+        description="Ordered, typed JSON tool-call accuracy with optional reference argument schemas.",
+    ),
+    "needle_recall": ScorerMetadata(
+        name="needle_recall",
+        task_compatibility=[TaskType.EXACT_ANSWER, TaskType.GENERATION],
+        higher_is_better=True,
+        is_bounded_0_1=True,
+        dependencies=[],
+        description="Case-sensitive exact retrieval of the marked synthetic needle.",
+    ),
     "perplexity": ScorerMetadata(
         name="perplexity",
         task_compatibility=[TaskType.PERPLEXITY],
@@ -151,6 +167,8 @@ class ScorerRegistry:
             return "multiple_choice", True, []
         elif task_type == TaskType.EXACT_ANSWER:
             return "normalized_match", True, []
+        elif task_type == TaskType.TOOL_CALL:
+            return "tool_call_accuracy", True, []
         elif task_type == TaskType.PERPLEXITY:
             return "perplexity", False, []
         else:  # GENERATION

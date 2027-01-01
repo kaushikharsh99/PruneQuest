@@ -21,6 +21,7 @@ class TaskType(str, Enum):
     MULTIPLE_CHOICE = "multiple_choice"
     EXACT_ANSWER = "exact_answer"
     MATH_EQUIVALENCE = "math_equivalence"
+    TOOL_CALL = "tool_call"
     PERPLEXITY = "perplexity"
     UNSUPPORTED = "unsupported"
 

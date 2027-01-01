@@ -151,3 +151,30 @@ def test_baseline_sanity_check_scores_and_flags_zero_match(dataset_client, tmp_p
         json={"model_id": "Qwen/Qwen2.5-0.5B-Instruct", "source": str(ds_file)},
     )
     assert busy.status_code == 409
+
+
+@pytest.mark.parametrize("source_type", ["tool_auto", "tool_explicit", "needle"])
+def test_agentic_sanity_check_rejects_truncated_preview_scoring(
+    dataset_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_type: str
+):
+    client, _, _ = dataset_client
+    def unexpected_generation(**kwargs):
+        pytest.fail("Truncated tool/needle prompt must never reach model generation")
+    monkeypatch.setattr(routes_benchmarks, "_generate_sanity_prediction", unexpected_generation)
+    if source_type == "needle":
+        source = "long_context_retrieval"
+        scorer = None
+    else:
+        path = tmp_path / "tools.jsonl"
+        path.write_text(json.dumps({
+            "question": "Lookup id " + "long request " * 50,
+            "answer": {"name": "lookup", "arguments": {"id": 8, "text": "x" * 200}},
+        }) + "\n", encoding="utf-8")
+        source = str(path)
+        scorer = "tool_call_accuracy" if source_type == "tool_explicit" else None
+    request = {"model_id": "unused-local-model", "source": source, "sample_limit": 1, "device": "cpu"}
+    if scorer:
+        request["scorer"] = scorer
+    res = client.post("/api/v1/datasets/sanity-check", json=request)
+    assert res.status_code == 400
+    assert "truncated previews" in res.json()["detail"]

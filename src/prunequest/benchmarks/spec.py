@@ -22,6 +22,7 @@ from prunequest.benchmarks.base import (
     batched_generate_texts,
 )
 from prunequest.exceptions import BenchmarkError
+from prunequest.benchmarks.tool_calls import load_tool_dataset_json, score_tool_calls, serialize_tool_reference
 from prunequest.reporting.metrics import get_gpu_vram_allocated_gb, clean_gpu_memory
 
 try:
@@ -86,6 +87,7 @@ SUPPORTED_TASK_TYPES = frozenset({
     "exact_answer",
     "math_equivalence",
     "perplexity",
+    "tool_call",
 })
 
 
@@ -114,7 +116,7 @@ class GenerationConfig(BaseModel):
 
 SUPPORTED_METRICS = frozenset({
     "exact_match", "normalized_match", "numeric_exact_match",
-    "math_verify", "multiple_choice", "regex", "perplexity"
+    "math_verify", "multiple_choice", "regex", "perplexity", "tool_call_accuracy", "needle_recall"
 })
 
 
@@ -200,6 +202,11 @@ class NativeBenchmark(BaseBenchmark):
                 normalized.append({"role": role, "content": content})
         return normalized
 
+    def _format_target(self, value: Any) -> str:
+        if self.spec.scoring.metric == "tool_call_accuracy":
+            return serialize_tool_reference(value)
+        return str(value).strip() if value is not None else ""
+
     def _extract_row_record(self, row: Dict[str, Any], idx: int, input_col: str, target_col: str) -> Dict[str, Any]:
         if input_col not in row:
             raise BenchmarkError(
@@ -220,9 +227,9 @@ class NativeBenchmark(BaseBenchmark):
             metadata["messages"] = prompt_msgs
             val_in = "\n".join(f"{m['role']}: {m['content']}" for m in prompt_msgs).strip()
             if target_col in row and row[target_col] is not None and target_col != input_col:
-                val_tgt = str(row[target_col]).strip()
+                val_tgt = self._format_target(row[target_col])
             else:
-                val_tgt = extracted_tgt
+                val_tgt = self._format_target(extracted_tgt)
         else:
             if target_col not in row:
                 raise BenchmarkError(
@@ -230,11 +237,12 @@ class NativeBenchmark(BaseBenchmark):
                 )
             val_in = str(raw_in).strip() if raw_in is not None else ""
             raw_tgt = row[target_col]
-            val_tgt = str(raw_tgt).strip() if raw_tgt is not None else ""
+            val_tgt = self._format_target(raw_tgt)
 
         # Multiple-choice (choices / options) support
         choices_col = self.spec.dataset.fields.choices
-        for candidate_col in ([choices_col] if choices_col else []) + ["choices", "options"]:
+        choice_candidates = [] if self.spec.scoring.metric == "tool_call_accuracy" else (([choices_col] if choices_col else []) + ["choices", "options"])
+        for candidate_col in choice_candidates:
             if candidate_col and candidate_col in row and row[candidate_col] is not None:
                 raw_choices = row[candidate_col]
                 if isinstance(raw_choices, dict) and "text" in raw_choices:
@@ -253,7 +261,28 @@ class NativeBenchmark(BaseBenchmark):
             raise BenchmarkError(f"Dataset row {idx} has empty input field '{input_col}'. Malformed samples cannot be used.")
         if not val_tgt and self.spec.scoring.metric.lower() != "perplexity":
             raise BenchmarkError(f"Dataset row {idx} has empty target field '{target_col}'. Malformed samples cannot be used.")
-        return {"id": str(idx), "input": val_in, "target": val_tgt, "metadata": metadata}
+        sample_id = str(row.get("id", idx)) if self.spec.scoring.metric == "tool_call_accuracy" else str(idx)
+        return {"id": sample_id, "input": val_in, "target": val_tgt, "metadata": metadata}
+
+    def _extract_records(self, rows, input_col: str, target_col: str) -> List[Dict[str, Any]]:
+        if self.spec.scoring.metric != "tool_call_accuracy":
+            return [self._extract_row_record(row, idx, input_col, target_col) for idx, row in enumerate(rows)]
+        from prunequest.datasets.partitioning import DatasetPartitioner
+        def checked_rows():
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise BenchmarkError("Tool-call dataset rows must be JSON objects.")
+                yield row
+
+        records = [
+            self._extract_row_record(row, idx, input_col, target_col)
+            for idx, row in DatasetPartitioner._iter_valid_unique_rows(checked_rows(), input_col, target_col)
+        ]
+        if len({record["id"] for record in records}) != len(records):
+            raise BenchmarkError("Tool-call dataset contains duplicate sample IDs.")
+        if len({record["input"].strip().lower() for record in records}) != len(records):
+            raise BenchmarkError("Tool-call dataset contains duplicate rendered prompts.")
+        return records
 
     def load_data(
         self,
@@ -320,9 +349,17 @@ class NativeBenchmark(BaseBenchmark):
                 test_sp = resolve_split("final_test", ["test", "testing", "eval"])
 
                 if train_sp and val_sp:
-                    train_records = [self._extract_row_record(r, i, input_col, target_col) for i, r in enumerate(ds[train_sp])]
-                    val_records = [self._extract_row_record(r, i, input_col, target_col) for i, r in enumerate(ds[val_sp])]
-                    test_records = [self._extract_row_record(r, i, input_col, target_col) for i, r in enumerate(ds[test_sp])] if test_sp else []
+                    train_records = self._extract_records(ds[train_sp], input_col, target_col)
+                    val_records = self._extract_records(ds[val_sp], input_col, target_col)
+                    test_records = self._extract_records(ds[test_sp], input_col, target_col) if test_sp else []
+
+                    if self.spec.scoring.metric == "tool_call_accuracy":
+                        seen = set()
+                        for records in (train_records, val_records, test_records):
+                            prompts = {record["input"].strip().lower() for record in records}
+                            if seen & prompts:
+                                raise BenchmarkError("Tool-call dataset contains overlapping prompts across official splits.")
+                            seen.update(prompts)
 
                     total_train = len(train_records)
                     min_train_needed = calibration_size + screening_size
@@ -356,13 +393,21 @@ class NativeBenchmark(BaseBenchmark):
 
                 # Single split in DatasetDict
                 single_sp = train_sp or val_sp or available_splits[0]
-                raw_records = [self._extract_row_record(r, i, input_col, target_col) for i, r in enumerate(ds[single_sp])]
+                raw_records = self._extract_records(ds[single_sp], input_col, target_col)
             else:
-                raw_records = [self._extract_row_record(r, i, input_col, target_col) for i, r in enumerate(ds)]
+                raw_records = self._extract_records(ds, input_col, target_col)
         elif source in ("json", "jsonl"):
             raw_records = []
             with open(path, "r", encoding="utf-8") as f:
-                if source == "jsonl" or path.endswith(".jsonl"):
+                if self.spec.scoring.metric == "tool_call_accuracy":
+                    if source == "jsonl" or path.endswith(".jsonl"):
+                        rows = [load_tool_dataset_json(line) for line in f if line.strip()]
+                    else:
+                        rows = load_tool_dataset_json(f.read())
+                        if not isinstance(rows, list):
+                            raise BenchmarkError("Tool-call JSON dataset must contain an array of rows.")
+                    raw_records = self._extract_records(rows, input_col, target_col)
+                elif source == "jsonl" or path.endswith(".jsonl"):
                     for idx, line in enumerate(f):
                         if line.strip():
                             r = json.loads(line)
@@ -374,8 +419,11 @@ class NativeBenchmark(BaseBenchmark):
         elif source in ("csv", "parquet"):
             df = pd.read_csv(path) if source == "csv" else pd.read_parquet(path)
             raw_records = []
-            for idx, r in df.iterrows():
-                raw_records.append(self._extract_row_record(r.to_dict(), idx, input_col, target_col))
+            if self.spec.scoring.metric == "tool_call_accuracy":
+                raw_records = self._extract_records(df.to_dict(orient="records"), input_col, target_col)
+            else:
+                for idx, r in df.iterrows():
+                    raw_records.append(self._extract_row_record(r.to_dict(), idx, input_col, target_col))
         else:
             raise BenchmarkError(f"Unsupported dataset source '{source}'")
 
@@ -629,7 +677,12 @@ class NativeBenchmark(BaseBenchmark):
             zip(samples, prompts, gen_outputs), start=1
         ):
             total_tokens += num_toks
-            is_corr = self.score_answer(gen_text, s.gold_answer)
+            tool_score = None
+            if self.spec.scoring.metric == "tool_call_accuracy":
+                tool_score = score_tool_calls(gen_text, s.gold_answer)
+                is_corr = tool_score.correct
+            else:
+                is_corr = self.score_answer(gen_text, s.gold_answer)
             if is_corr:
                 correct += 1
 
@@ -640,6 +693,8 @@ class NativeBenchmark(BaseBenchmark):
                 "generated_text": gen_text,
                 "is_correct": is_corr,
             })
+            if tool_score is not None:
+                records[-1]["tool_call_score"] = tool_score.to_dict()
             if progress_callback is not None:
                 progress_callback({"completed": completed_idx, "total": len(samples), "correct": correct})
 
@@ -667,7 +722,9 @@ class NativeBenchmark(BaseBenchmark):
 
     def _score(self, prediction: str, gold: str) -> bool:
         metric = self.spec.scoring.metric.lower()
-        if metric == "exact_match":
+        if metric == "tool_call_accuracy":
+            return score_tool_calls(prediction, gold).correct
+        elif metric in ("exact_match", "needle_recall"):
             return prediction.strip() == gold.strip()
         elif metric == "normalized_match":
             return prediction.strip().lower() == gold.strip().lower()
