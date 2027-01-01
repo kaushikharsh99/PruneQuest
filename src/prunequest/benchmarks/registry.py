@@ -7,6 +7,7 @@ import os
 from typing import Dict, Type, Any, List
 from prunequest.benchmarks.base import BaseBenchmark
 from prunequest.benchmarks.gsm8k import GSM8KBenchmark
+from prunequest.benchmarks.long_context import LongContextRetrievalBenchmark
 from prunequest.benchmarks.spec import BenchmarkSpec, NativeBenchmark
 from prunequest.benchmarks.lm_eval import LMEvalBenchmarkAdapter, LM_EVAL_AVAILABLE
 from prunequest.exceptions import BenchmarkError
@@ -19,6 +20,7 @@ class BenchmarkRegistry:
 
     _native_registry: Dict[str, Type[BaseBenchmark]] = {
         "gsm8k": GSM8KBenchmark,
+        "long_context_retrieval": LongContextRetrievalBenchmark,
     }
 
     @classmethod

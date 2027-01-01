@@ -33,6 +33,7 @@ TARGET_CANDIDATE_NAMES = [
     "completion",
     "gold",
     "ground_truth",
+    "tool_calls",
 ]
 
 
@@ -185,6 +186,19 @@ class TaskTypeDetector:
                 "Detected preference pair dataset (e.g. chosen/rejected). Direct evaluation requires an objective target, "
                 "reward model, or pairwise loss protocol which is not supported for standard benchmark pruning."
             )
+
+        # Structured tool calls are stronger evidence than a generic
+        # options column. Empty/no-call arrays are recognized only in a
+        # dataset with at least one unambiguous structured reference.
+        if schema.sample_rows and target_col:
+            from prunequest.benchmarks.tool_calls import looks_like_tool_call_reference
+            targets = [row.get(target_col) for row in schema.sample_rows[:20] if row.get(target_col) is not None]
+            if (
+                targets
+                and any(looks_like_tool_call_reference(target) for target in targets)
+                and all(looks_like_tool_call_reference(target, allow_empty=True) for target in targets)
+            ):
+                return TaskType.TOOL_CALL, "Detected structured JSON tool-call references."
 
         # 2. Multiple choice detection
         if schema.has_choices or ("choices" in cols_lower or "options" in cols_lower):
