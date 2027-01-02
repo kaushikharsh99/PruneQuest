@@ -589,6 +589,26 @@ class JointIncrementalOptimizer:
 
         return candidates
 
+    def _estimate_pruning_totals(self, ckpt_path: str) -> None:
+        """Recover counters for older checkpoints without joint_state.json."""
+        import json
+
+        config_json_path = os.path.join(ckpt_path, "config.json")
+        if os.path.exists(config_json_path):
+            with open(config_json_path, "r", encoding="utf-8") as f:
+                ckpt_cfg = json.load(f)
+        else:
+            ckpt_cfg = {}
+
+        orig_inter = getattr(self.model.config, "intermediate_size", getattr(self.model.config, "hidden_size", 0))
+        curr_inter = ckpt_cfg.get("intermediate_size", orig_inter)
+        resumed_flap_ratio = round(max(0.0, 1.0 - (curr_inter / orig_inter)), 4) if orig_inter > 0 else 0.0
+
+        orig_layers = getattr(self.model.config, "num_hidden_layers", getattr(self.model.config, "n_layer", 0))
+        curr_layers = ckpt_cfg.get("num_hidden_layers", orig_layers)
+        self.total_blocks_removed = max(0, orig_layers - curr_layers)
+        self.total_flap_ratio_applied = resumed_flap_ratio
+
     def _run_svd_trial(self, iteration: int, parent_id: str):
         """Evaluate a terminal candidate without exposing factors to dense-only passes."""
         from prunequest.pruning.svd import svd_trial
@@ -619,15 +639,20 @@ class JointIncrementalOptimizer:
                 if not math.isfinite(retention) or retention < self.config.pruning.retention:
                     status, reason = "rejected_retention", "SVD missed accuracy retention"
                 else:
+                    # Reserve an unused directory so rejection cannot remove an earlier export.
+                    target = os.path.join(self.checkpoints_dir, trial_id)
+                    os.makedirs(target, exist_ok=False)
                     path = CheckpointExporter.export_model(
                         self.model, self.tokenizer, self.run_dir, trial_id,
                         metadata={"parent_id": parent_id, "svd_ratio": self.config.pruning.svd_ratio},
                     )
                     ok, message = CheckpointValidator.validate(path)
                     if ok:
+                        self._save_joint_state(path)
                         checkpoint = path
                         status, reason = "accepted", ""
                     else:
+                        shutil.rmtree(target, ignore_errors=True)
                         status, reason = "rejected_reload", message
             self.tracker.log_trial({
                 "trial_id": trial_id, "iteration": iteration, "action_type": "svd",
@@ -698,6 +723,8 @@ class JointIncrementalOptimizer:
         if resume:
             latest = self.tracker.get_latest_accepted()
             if latest and latest.get("action_type") == "svd":
+                if not self._load_joint_state(latest["checkpoint_path"]):
+                    self._estimate_pruning_totals(latest["checkpoint_path"])
                 return self._summary("terminal_svd_checkpoint", start_time)
             if latest and svd_only:
                 raise ValueError("Use a fresh output directory for standalone SVD")
@@ -720,23 +747,9 @@ class JointIncrementalOptimizer:
                     raise ValueError(f"Cannot resume sweep: checkpoint '{ckpt_path}' failed integrity validation: {msg}")
 
                 # Restore exact layer/channel mappings if saved (#77), else fall back to config estimation
-                import json
                 if not self._load_joint_state(ckpt_path):
-                    config_json_path = os.path.join(ckpt_path, "config.json")
-                    if os.path.exists(config_json_path):
-                        with open(config_json_path, "r", encoding="utf-8") as f:
-                            ckpt_cfg = json.load(f)
-                    else:
-                        ckpt_cfg = {}
-
-                    orig_inter = getattr(self.model.config, "intermediate_size", getattr(self.model.config, "hidden_size", 0))
-                    curr_inter = ckpt_cfg.get("intermediate_size", orig_inter)
-                    resumed_flap_ratio = round(max(0.0, 1.0 - (curr_inter / orig_inter)), 4) if orig_inter > 0 else 0.0
-
-                    orig_layers = getattr(self.model.config, "num_hidden_layers", getattr(self.model.config, "n_layer", 0))
-                    curr_layers = ckpt_cfg.get("num_hidden_layers", orig_layers)
-                    self.total_blocks_removed = max(0, orig_layers - curr_layers)
-                    self.total_flap_ratio_applied = resumed_flap_ratio
+                    self._estimate_pruning_totals(ckpt_path)
+                    resumed_flap_ratio = self.total_flap_ratio_applied
 
                     # Reconstruct active channels up to resumed FLAP ratio
                     if resumed_flap_ratio > 0 and self.cached_flap_scores:

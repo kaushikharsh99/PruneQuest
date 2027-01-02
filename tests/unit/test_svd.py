@@ -127,12 +127,38 @@ def test_search(tmp_path, monkeypatch, only, loss, accuracy, valid, status):
     opt._evaluate_benchmark = Mock(return_value=SimpleNamespace(accuracy=accuracy))
     monkeypatch.setattr(ProxyScreeningEvaluator, "evaluate_loss", Mock(return_value=SimpleNamespace(loss=loss)))
     monkeypatch.setattr(CheckpointValidator, "validate", Mock(return_value=(valid, "check")))
+    if not only:
+        opt.total_blocks_removed = 2
+        opt.total_flap_ratio_applied = 0.125
     opt.optimize(resume=False)
     assert opt._propose_candidates.called == (not only)
     assert opt.tracker.records[-1]["status"] == status
     assert original == dict(opt.model.named_modules())
     if status == "accepted":
-        assert opt.optimize(resume=True)["stopping_reason"] == "terminal_svd_checkpoint"
+        resumed = JointIncrementalOptimizer(cfg)
+        resumed.model = tiny()
+        resumed.baseline_loss = 1.0
+        summary = resumed.optimize(resume=True)
+        assert summary["stopping_reason"] == "terminal_svd_checkpoint"
+        assert summary["total_blocks_removed"] == (0 if only else 2)
+        assert summary["total_flap_ratio_applied"] == (0 if only else 0.125)
+        # Legacy exports only carry model geometry.
+        next((tmp_path / "checkpoints").glob("*/joint_state.json")).unlink()
+        resumed.model.config.num_hidden_layers = 3
+        resumed.model.config.intermediate_size = 64
+        legacy = resumed.optimize(resume=True)
+        assert legacy["total_blocks_removed"] == 2
+        assert legacy["total_flap_ratio_applied"] == 0.5
+    if status == "rejected_reload":
+        assert not list((tmp_path / "checkpoints").iterdir())
+        assert not opt.tracker.records[-1]["checkpoint_path"]
+        previous = tmp_path / "checkpoints" / "iter_1_svd"
+        previous.mkdir()
+        marker = previous / "saved"
+        marker.touch()
+        with pytest.raises(FileExistsError):
+            opt._run_svd_trial(1, "baseline")
+        assert marker.exists()
 
 
 def test_svd_after_structural_pruning(tmp_path):
